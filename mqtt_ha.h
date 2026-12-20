@@ -609,7 +609,7 @@ static void onMqttMessage(char *topic, uint8_t *payload, unsigned int length) {
 static void initMqtt() {
   snprintf(mqttNodeId, sizeof(mqttNodeId), "dotclock_%06x", ESP.getChipId());
   mqttClient.setBufferSize(680);
-  mqttClient.setSocketTimeout(2);
+  mqttClient.setSocketTimeout(1);
   mqttClient.setCallback(onMqttMessage);
   if (cfg.mqttHost[0] != '\0')
     mqttClient.setServer(cfg.mqttHost, cfg.mqttPort);

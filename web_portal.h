@@ -6,6 +6,7 @@
 #include <WiFiUdp.h>
 #include "config.h"
 #include "event_log.h"
+#include "portal_ui_gz.h"
 #if ENABLE_WEB_UPDATE
 #include <ESP8266HTTPUpdateServer.h>
 #endif
@@ -34,6 +35,8 @@ extern unsigned long timerRemainingMs;
 extern unsigned long stopwatchElapsedMs;
 extern unsigned long timerTargetMs;
 extern unsigned long stopwatchStartMs;
+extern uint16_t perfLoopHz;
+extern char bootResetReason[32];
 extern bool inDeepSleepWindow();
 
 extern void applyConfigChanges(bool wifiChanged, bool ntpChanged,
@@ -374,632 +377,13 @@ static bool requireWebAuth() {
   return false;
 }
 
-static const char PORTAL_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#0b0e14">
-<link rel="manifest" href="/manifest.json">
-<title>Dot Matrix Clock</title>
-<style>
-  :root{
-    color-scheme:dark;
-    --bg:#0b0e14;
-    --card:#131822;
-    --card2:#0d1119;
-    --fg:#eef2f7;
-    --mut:#8d9ab0;
-    --acc:#ff3b3b;
-    --acc2:#ff6b6b;
-    --acc-bg:rgba(255,59,59,.14);
-    --b:#232c3d;
-    --b2:#2f3b52;
-    --ok:#22c55e;
-  }
-  *{box-sizing:border-box}
-  body{
-    margin:0;
-    min-block-size:100dvb;
-    inline-size:100%;
-    font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
-    background:radial-gradient(1200px 500px at 15% -10%,rgba(255,42,42,.08),transparent 60%),var(--bg);
-    color:var(--fg);
-    line-height:1.35;
-  }
-  .topbar{
-    position:sticky;
-    inset-block-start:0;
-    z-index:20;
-    display:flex;
-    flex-wrap:wrap;
-    align-items:center;
-    gap:10px 14px;
-    padding:10px clamp(12px,2vw,24px);
-    background:rgba(11,14,20,.9);
-    backdrop-filter:blur(10px);
-    border-block-end:1px solid var(--b);
-  }
-  .brand{display:flex;align-items:center;gap:10px;min-inline-size:0}
-  .dot{inline-size:10px;block-size:10px;border-radius:50%;background:var(--acc);box-shadow:0 0 10px var(--acc);flex:none}
-  h1{font-size:clamp(1.05rem,1.5vw,1.35rem);margin:0;letter-spacing:-.01em;white-space:nowrap}
-  .pill{
-    font-size:clamp(.72rem,.9vw,.82rem);
-    color:var(--mut);
-    background:var(--card);
-    border:1px solid var(--b);
-    border-radius:999px;
-    padding:4px 11px;
-    min-inline-size:0;
-    overflow:hidden;
-    text-overflow:ellipsis;
-    white-space:nowrap;
-    flex:1 1 200px;
-    max-inline-size:fit-content;
-  }
-  .top-actions{display:flex;align-items:center;gap:8px;margin-inline-start:auto;flex-wrap:wrap}
-  .top-actions a,.top-actions button{inline-size:auto;margin:0;padding:7px 12px;font-size:.82rem}
-  main{
-    inline-size:100%;
-    padding:clamp(10px,1.6vw,22px) clamp(12px,2vw,24px) clamp(18px,2.5vw,32px);
-    display:grid;
-    grid-template-columns:minmax(0,1fr);
-    gap:clamp(10px,1.3vw,16px);
-    align-items:stretch;
-  }
-  .card{
-    background:var(--card);
-    border:1px solid var(--b);
-    border-radius:14px;
-    padding:clamp(12px,1.4vw,18px);
-    min-inline-size:0;
-    display:flex;
-    flex-direction:column;
-    gap:10px;
-  }
-  .card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-  h2{
-    font-size:clamp(.82rem,1vw,.92rem);
-    margin:0;
-    color:#f8fafc;
-    text-transform:uppercase;
-    letter-spacing:.06em;
-    font-weight:700;
-  }
-  h2.subh{color:var(--acc2);font-size:.78rem;margin-block-start:4px}
-  .badge{font-size:.72rem;color:var(--mut);background:var(--card2);border:1px solid var(--b);border-radius:999px;padding:2px 8px}
-  .preview-box{
-    flex:1;
-    display:flex;
-    align-items:center;
-    justify-content:center;
-    background:#070404;
-    border:1px solid #2c1717;
-    border-radius:12px;
-    padding:clamp(6px,1vw,12px);
-    box-shadow:inset 0 0 28px rgba(255,30,30,.08);
-    min-inline-size:0;
-  }
-  canvas{inline-size:100%;block-size:auto;aspect-ratio:2/1;display:block;border-radius:6px}
-  label{display:block;font-size:.76rem;color:var(--mut);margin:0 0 4px}
-  .field{min-inline-size:0}
-  input,select,button,a.btn{
-    inline-size:100%;
-    padding:8px 10px;
-    border-radius:8px;
-    border:1px solid var(--b2);
-    background:var(--card2);
-    color:var(--fg);
-    font:inherit;
-    font-size:.88rem;
-    min-inline-size:0;
-  }
-  input:focus-visible,select:focus-visible,button:focus-visible,a.btn:focus-visible{
-    outline:2px solid var(--acc);
-    outline-offset:1px;
-    border-color:var(--acc);
-  }
-  input[type=checkbox]{inline-size:16px;block-size:16px;margin:0;accent-color:var(--acc);flex:none}
-  input[type=range]{padding:0;background:transparent;border:none;accent-color:var(--acc);cursor:pointer;block-size:26px}
-  .chk{display:flex;align-items:center;gap:8px;margin:0;font-size:.84rem;color:var(--fg);cursor:pointer}
-  .row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-  .row-3{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}
-  .chk-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px 14px;padding-block:4px}
-  .faces{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:7px;flex:1;align-content:start}
-  .btns{display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:7px}
-  button,a.btn{
-    background:var(--acc);
-    color:#fff;
-    font-weight:600;
-    border:1px solid transparent;
-    cursor:pointer;
-    text-align:center;
-    text-decoration:none;
-    display:inline-flex;
-    align-items:center;
-    justify-content:center;
-    transition:background .15s,border-color .15s,transform .06s;
-  }
-  button:hover,a.btn:hover{filter:brightness(1.08)}
-  button:active,a.btn:active{transform:translateY(1px)}
-  button.sec,a.btn.sec{background:#1c2433;border-color:var(--b2);color:var(--fg);font-weight:500}
-  button.sec:hover,a.btn.sec:hover{background:#253044;border-color:#3d4d68}
-  button.sec.active{background:var(--acc-bg);border-color:var(--acc);color:#fff;font-weight:600;box-shadow:0 0 0 1px rgba(255,59,59,.25) inset}
-  button.danger{background:#5f1a1a;border-color:#8a2727;color:#ffe5e5}
-  button.danger:hover{background:#7b2222}
-  .bri-wrap{background:var(--card2);border:1px solid var(--b);border-radius:10px;padding:8px 11px}
-  .bri-head{display:flex;justify-content:space-between;align-items:center;font-size:.8rem;color:var(--mut);margin-block-end:2px}
-  .bri-head strong{color:var(--fg);font-variant-numeric:tabular-nums}
-  .note{font-size:.79rem;color:var(--acc2);min-block-size:1.1em}
-  .muted{font-size:.79rem;color:var(--mut)}
-  .mt-auto{margin-block-start:auto}
-  .sec-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
-  .subbox{background:var(--card2);border:1px solid var(--b);border-radius:11px;padding:12px;display:flex;flex-direction:column;gap:9px;min-inline-size:0}
-  .stats{display:flex;flex-wrap:wrap;gap:8px;align-items:center;align-content:flex-start}
-  .chip{
-    background:var(--card2);
-    border:1px solid var(--b);
-    border-radius:9px;
-    padding:7px 11px;
-    font-size:.8rem;
-    color:var(--mut);
-    font-variant-numeric:tabular-nums;
-  }
-  @media (min-width:720px){
-    main{grid-template-columns:repeat(2,minmax(0,1fr))}
-    .span-p,.span-cf,.span-set,.span-diag{grid-column:1 / -1}
-  }
-  @media (min-width:1120px){
-    main{grid-template-columns:repeat(12,minmax(0,1fr))}
-    .span-p{grid-column:span 7}
-    .span-q{grid-column:span 5}
-    .span-cf{grid-column:span 8}
-    .span-of{grid-column:span 4}
-    .span-w{grid-column:span 4}
-    .span-m{grid-column:span 4}
-    .span-t{grid-column:span 4}
-    .span-set{grid-column:span 12}
-    .span-bak{grid-column:span 4}
-    .span-diag{grid-column:span 8}
-  }
-  @media (min-width:1540px){
-    .span-p{grid-column:span 8}
-    .span-q{grid-column:span 4}
-    .span-cf{grid-column:span 9}
-    .span-of{grid-column:span 3}
-    .faces{grid-template-columns:repeat(auto-fill,minmax(126px,1fr))}
-  }
-</style>
-</head>
-<body>
-<header class="topbar">
-  <div class="brand"><span class="dot" aria-hidden="true"></span><h1>Dot Matrix Clock</h1></div>
-  <div class="pill" id="statusLine">Loading status...</div>
-  <nav class="top-actions" aria-label="Primary actions">
-    <a class="btn sec" href="/logs">Logs</a>
-    <a class="btn sec" href="/update">Update</a>
-    <button class="sec" id="sleepBtn" onclick="ctl({sleep:!state.sleep})">Sleep</button>
-  </nav>
-</header>
-
-<main>
-  <section class="card span-p">
-    <div class="card-head">
-      <h2>Live Preview</h2>
-      <div style="display:flex;align-items:center;gap:10px">
-        <span class="badge" id="resBadge">32×16 Red LED</span>
-        <label class="chk" style="font-size:.78rem"><input type="checkbox" id="livePrev" checked>Live</label>
-      </div>
-    </div>
-    <div class="preview-box">
-      <canvas id="ledCanvas" width="512" height="256"></canvas>
-    </div>
-  </section>
-
-  <section class="card span-q">
-    <div class="card-head"><h2>Quick Control</h2><span class="badge">Instant</span></div>
-    <div class="bri-wrap">
-      <div class="bri-head"><span>Day Brightness</span><strong id="briVal">8</strong></div>
-      <input type="range" id="briRange" min="0" max="15" value="8" onchange="ctl({brightness:Number(this.value)})" oninput="document.getElementById('briVal').textContent=this.value">
-    </div>
-    <div class="btns">
-      <button class="sec" onclick="act('dismiss')">Dismiss</button>
-      <button class="sec" onclick="act('info')">Show Info</button>
-      <button class="sec" onclick="act('refresh_weather')">Refresh Wx</button>
-      <button class="sec" onclick="act('test_chime')">Test Chime</button>
-      <button class="sec" onclick="act('welcome')">Welcome</button>
-      <button class="sec" onclick="act('toggle_24h')">12H / 24H</button>
-    </div>
-    <button class="danger mt-auto" onclick="if(confirm('Restart clock?'))act('restart')">Restart Clock</button>
-  </section>
-
-  <section class="card span-cf">
-    <div class="card-head"><h2>Clock Faces</h2><span class="badge">16 Styles</span></div>
-    <div class="faces">
-      <button class="sec" data-mode="0" onclick="ctl({mode:0})">Big Time</button>
-      <button class="sec" data-mode="1" onclick="ctl({mode:1})">Time + Sec</button>
-      <button class="sec" data-mode="2" onclick="ctl({mode:2})">Date &amp; Day</button>
-      <button class="sec" data-mode="6" onclick="ctl({mode:6})">Binary BCD</button>
-      <button class="sec" data-mode="7" onclick="ctl({mode:7})">Progress Bars</button>
-      <button class="sec" data-mode="9" onclick="ctl({mode:9})">Matrix Rain</button>
-      <button class="sec" data-mode="10" onclick="ctl({mode:10})">Analog + Dig</button>
-      <button class="sec" data-mode="11" onclick="ctl({mode:11})">Stacked + Sec</button>
-      <button class="sec" data-mode="12" onclick="ctl({mode:12})">Bounce</button>
-      <button class="sec" data-mode="13" onclick="ctl({mode:13})">Skyline EQ</button>
-      <button class="sec" data-mode="14" onclick="ctl({mode:14})">ECG Pulse</button>
-      <button class="sec" data-mode="15" onclick="ctl({mode:15})">Pac-Man</button>
-      <button class="sec" data-mode="16" onclick="ctl({mode:16})">Hourglass</button>
-      <button class="sec" data-mode="17" onclick="ctl({mode:17})">Pong</button>
-      <button class="sec" data-mode="18" onclick="ctl({mode:18})">Ocean Wave</button>
-      <button class="sec" data-mode="19" onclick="ctl({mode:19})">Starfield</button>
-    </div>
-  </section>
-
-  <section class="card span-of">
-    <div class="card-head"><h2>Other Faces</h2><span class="badge">4 Modes</span></div>
-    <div class="faces" style="grid-template-columns:repeat(2,minmax(0,1fr))">
-      <button class="sec" data-mode="3" onclick="ctl({mode:3})">Weather</button>
-      <button class="sec" data-mode="4" onclick="ctl({mode:4})">Brightness</button>
-      <button class="sec" data-mode="5" onclick="ctl({mode:5})">Timer / SW</button>
-      <button class="sec" data-mode="8" onclick="ctl({mode:8})">Event Count</button>
-    </div>
-  </section>
-
-  <section class="card span-w">
-    <div class="card-head"><h2>Welcome Message</h2><span class="badge">Boot</span></div>
-    <label class="chk"><input type="checkbox" id="welcomeEnabled" onchange="ctl({welcomeEnabled:this.checked})">Show Welcome Message on Boot</label>
-    <div class="field">
-      <label for="welcomeMsg">Welcome Text</label>
-      <input id="welcomeMsg" maxlength="39" placeholder="WELCOME" onchange="ctl({welcomeMsg:this.value})">
-    </div>
-    <div class="row">
-      <div class="field"><label for="welcomeAnim">Animation</label>
-        <select id="welcomeAnim" onchange="ctl({welcomeAnim:Number(this.value)})">
-          <option value="0">Scroll Left</option>
-          <option value="1">Bounce</option>
-          <option value="2">Typewriter</option>
-          <option value="3">Slide Up</option>
-          <option value="4">Static / Blink</option>
-          <option value="5">Sparkle Reveal</option>
-        </select>
-      </div>
-      <div class="field"><label for="welcomeSize">Size / Layout</label>
-        <select id="welcomeSize" onchange="ctl({welcomeSize:Number(this.value)})">
-          <option value="0">Auto-Fit</option>
-          <option value="1">Single Row</option>
-          <option value="2">2-Line Wrap</option>
-          <option value="3">Full-Height Big 2×</option>
-        </select>
-      </div>
-    </div>
-    <div class="row">
-      <div class="field"><label for="welcomeSpeed">Speed</label>
-        <select id="welcomeSpeed" onchange="ctl({welcomeSpeed:Number(this.value)})">
-          <option value="0">Slow</option>
-          <option value="1">Normal</option>
-          <option value="2">Fast</option>
-        </select>
-      </div>
-      <div class="field"><label for="welcomeAlign">Alignment</label>
-        <select id="welcomeAlign" onchange="ctl({welcomeAlign:Number(this.value)})">
-          <option value="0">Left</option>
-          <option value="1">Center</option>
-          <option value="2">Right</option>
-        </select>
-      </div>
-    </div>
-    <button class="mt-auto" onclick="previewWelcome()">Preview Welcome</button>
-  </section>
-
-  <section class="card span-m">
-    <div class="card-head"><h2>Message Display</h2><span class="badge">Queue / Alert</span></div>
-    <div class="row">
-      <div class="field"><label for="msgAnim">Animation</label>
-        <select id="msgAnim" onchange="ctl({msgAnim:Number(this.value)})">
-          <option value="0">Scroll Left</option>
-          <option value="1">Bounce</option>
-          <option value="2">Typewriter</option>
-          <option value="3">Slide Up</option>
-          <option value="4">Static / Blink</option>
-          <option value="5">Sparkle Reveal</option>
-        </select>
-      </div>
-      <div class="field"><label for="msgSize">Size / Layout</label>
-        <select id="msgSize" onchange="ctl({msgSize:Number(this.value)})">
-          <option value="0">Auto-Fit</option>
-          <option value="1">Single Row</option>
-          <option value="2">2-Line Wrap</option>
-          <option value="3">Full-Height Big 2×</option>
-        </select>
-      </div>
-    </div>
-    <div class="row">
-      <div class="field"><label for="msgSpeed">Speed</label>
-        <select id="msgSpeed" onchange="ctl({msgSpeed:Number(this.value)})">
-          <option value="0">Slow</option>
-          <option value="1">Normal</option>
-          <option value="2">Fast</option>
-        </select>
-      </div>
-      <div class="field"><label for="msgAlign">Alignment</label>
-        <select id="msgAlign" onchange="ctl({msgAlign:Number(this.value)})">
-          <option value="0">Left</option>
-          <option value="1">Center</option>
-          <option value="2">Right</option>
-        </select>
-      </div>
-    </div>
-    <div class="field">
-      <label for="scrollTxt">Message / Priority Alert</label>
-      <input id="scrollTxt" maxlength="95" placeholder="Hello or urgent alert!">
-    </div>
-    <div class="row" style="align-items:center">
-      <select id="msgRep"><option value="1">Repeat 1×</option><option value="2">Repeat 2×</option><option value="3">Repeat 3×</option><option value="5">Repeat 5×</option></select>
-      <label class="chk"><input type="checkbox" id="msgPri">Urgent Alert</label>
-    </div>
-    <button class="mt-auto" onclick="sendMsg()">Send Now</button>
-    <div id="msgStatus" class="note"></div>
-  </section>
-
-  <section class="card span-t">
-    <div class="card-head"><h2>Pomodoro / Timer &amp; Stopwatch</h2><span class="badge">Focus</span></div>
-    <div class="row">
-      <div class="field"><label for="tmMin">Minutes</label><input id="tmMin" type="number" min="1" max="99" value="25"></div>
-      <div class="field" style="display:flex;align-items:flex-end"><button onclick="tmr('start')">Start Countdown</button></div>
-    </div>
-    <div class="row">
-      <button class="sec" onclick="tmr('pause')">Pause / Resume</button>
-      <button class="sec" onclick="tmr('stop')">Stop Countdown</button>
-      <button class="sec" onclick="tmr('sw_start')">Stopwatch Start/Pause</button>
-      <button class="sec" onclick="tmr('sw_reset')">Stopwatch Reset</button>
-    </div>
-    <div id="tmStatus" class="muted mt-auto"></div>
-  </section>
-
-  <form class="card span-set" method="POST" action="/save">
-    <div class="card-head"><h2>Settings</h2><button type="submit" style="inline-size:auto;padding-inline:18px">Save &amp; Apply</button></div>
-    <div class="sec-grid">
-      <div class="subbox">
-        <h2 class="subh">WiFi &amp; Weather</h2>
-        <div class="row">
-          <div class="field"><label for="wifiSsid">WiFi SSID</label><input name="wifiSsid" id="wifiSsid" maxlength="32"></div>
-          <div class="field"><label for="wifiPass">WiFi Password (blank=keep)</label><input name="wifiPass" id="wifiPass" type="password" maxlength="64" placeholder="••••••••"></div>
-        </div>
-        <div class="row">
-          <div class="field"><label for="owmCity">City (e.g. Mhow,IN)</label><input name="owmCity" id="owmCity" maxlength="39"></div>
-          <div class="field"><label for="owmUnits">Units</label><select name="owmUnits" id="owmUnits"><option value="metric">Metric (°C)</option><option value="imperial">Imperial (°F)</option></select></div>
-        </div>
-        <div class="field"><label for="owmApiKey">OpenWeatherMap API Key (blank=keep)</label><input name="owmApiKey" id="owmApiKey" type="password" maxlength="39" placeholder="••••••••"></div>
-      </div>
-
-      <div class="subbox">
-        <h2 class="subh">Time &amp; Transition</h2>
-        <div class="field"><label for="tzPreset">Timezone Preset (Auto-DST)</label>
-          <select id="tzPreset" onchange="if(this.value)document.getElementById('tzString').value=this.value">
-            <option value="">— Custom —</option>
-            <option value="IST-5:30">India (IST-5:30)</option>
-            <option value="UTC0">UTC</option>
-            <option value="GMT0BST,M3.5.0/1,M10.5.0">UK (GMT/BST)</option>
-            <option value="CET-1CEST,M3.5.0,M10.5.0/3">Europe (CET/CEST)</option>
-            <option value="EST5EDT,M3.2.0,M11.1.0">US Eastern (EST/EDT)</option>
-            <option value="CST6CDT,M3.2.0,M11.1.0">US Central (CST/CDT)</option>
-            <option value="PST8PDT,M3.2.0,M11.1.0">US Pacific (PST/PDT)</option>
-            <option value="JST-9">Japan (JST-9)</option>
-            <option value="AEST-10AEDT,M10.1.0,M4.1.0/3">Sydney (AEST/AEDT)</option>
-          </select>
-        </div>
-        <div class="row">
-          <div class="field"><label for="tzString">POSIX TZ String</label><input name="tzString" id="tzString" maxlength="47" placeholder="IST-5:30"></div>
-          <div class="field"><label for="utcOffset">Fallback UTC Offset</label><input name="utcOffset" id="utcOffset" type="number" step="0.25" min="-12" max="14"></div>
-        </div>
-        <div class="field"><label for="transitionStyle">Transition Style</label>
-          <select name="transitionStyle" id="transitionStyle"><option value="0">Slide</option><option value="1">Wipe</option><option value="2">Matrix Rain</option><option value="3">Curtain</option><option value="4">Dissolve</option><option value="5">Checkerboard</option><option value="6">Slide Up</option></select>
-        </div>
-      </div>
-
-      <div class="subbox">
-        <h2 class="subh">Night &amp; Deep Sleep</h2>
-        <div class="row-3">
-          <div class="field"><label for="nightBrightness">Night Bri (0-15)</label><input name="nightBrightness" id="nightBrightness" type="number" min="0" max="15"></div>
-          <div class="field"><label for="nightStartHour">Night Start</label><input name="nightStartHour" id="nightStartHour" type="number" min="0" max="23"></div>
-          <div class="field"><label for="nightEndHour">Night End</label><input name="nightEndHour" id="nightEndHour" type="number" min="0" max="23"></div>
-        </div>
-        <div class="row-3">
-          <div class="field"><label for="deepSleepStartHour">Sleep Start</label><input name="deepSleepStartHour" id="deepSleepStartHour" type="number" min="0" max="23"></div>
-          <div class="field"><label for="deepSleepEndHour">Sleep End</label><input name="deepSleepEndHour" id="deepSleepEndHour" type="number" min="0" max="23"></div>
-          <div class="field"><label for="deepSleepWakeSec">Tap Wake (s)</label><input name="deepSleepWakeSec" id="deepSleepWakeSec" type="number" min="3" max="120"></div>
-        </div>
-        <div class="chk-grid" style="grid-template-columns:1fr">
-          <label class="chk"><input type="checkbox" name="nightEnabled" id="nightEnabled" value="1">Night auto-dim</label>
-          <label class="chk"><input type="checkbox" name="sunAutoDim" id="sunAutoDim" value="1">Use real Sunrise/Sunset for auto-dim</label>
-          <label class="chk"><input type="checkbox" name="deepSleepEnabled" id="deepSleepEnabled" value="1">Scheduled Deep Sleep (screen off)</label>
-        </div>
-      </div>
-
-      <div class="subbox">
-        <h2 class="subh">Event &amp; Security</h2>
-        <div class="row-3">
-          <div class="field"><label for="eventLabel">Event Label (9)</label><input name="eventLabel" id="eventLabel" maxlength="9"></div>
-          <div class="field"><label for="eventMonth">Month (1-12)</label><input name="eventMonth" id="eventMonth" type="number" min="1" max="12"></div>
-          <div class="field"><label for="eventDay">Day (1-31)</label><input name="eventDay" id="eventDay" type="number" min="1" max="31"></div>
-        </div>
-        <div class="field"><label for="webPin">Web Portal PIN (user: admin, blank=keep)</label><input name="webPin" id="webPin" type="password" maxlength="15" placeholder="••••••••"></div>
-        <label class="chk"><input type="checkbox" name="clearWebPin" value="1">Disable Web Portal PIN</label>
-      </div>
-
-      <div class="subbox">
-        <h2 class="subh">Alexa &amp; OTA</h2>
-        <div class="row">
-          <div class="field"><label for="alexaName">Alexa Device Name</label><input name="alexaName" id="alexaName" maxlength="23"></div>
-          <div class="field"><label for="otaHostname">OTA Hostname</label><input name="otaHostname" id="otaHostname" maxlength="23"></div>
-        </div>
-        <label class="chk"><input type="checkbox" name="alexaEnabled" id="alexaEnabled" value="1">Alexa (Hue discovery)</label>
-        <label class="chk"><input type="checkbox" name="otaEnabled" id="otaEnabled" value="1">Enable ArduinoOTA</label>
-      </div>
-
-      <div class="subbox">
-        <h2 class="subh">MQTT / Home Assistant</h2>
-        <div class="row">
-          <div class="field"><label for="mqttHost">Broker Host</label><input name="mqttHost" id="mqttHost" maxlength="47"></div>
-          <div class="field"><label for="mqttPort">Port</label><input name="mqttPort" id="mqttPort" type="number" min="1" max="65535"></div>
-        </div>
-        <div class="row">
-          <div class="field"><label for="mqttUser">MQTT User</label><input name="mqttUser" id="mqttUser" maxlength="31"></div>
-          <div class="field"><label for="mqttPass">MQTT Pass (blank=keep)</label><input name="mqttPass" id="mqttPass" type="password" maxlength="47" placeholder="••••••••"></div>
-        </div>
-        <div class="row" style="align-items:end">
-          <div class="field"><label for="mqttPrefix">Topic Prefix</label><input name="mqttPrefix" id="mqttPrefix" maxlength="23"></div>
-          <label class="chk" style="padding-block:8px"><input type="checkbox" name="mqttEnabled" id="mqttEnabled" value="1">Enable MQTT</label>
-        </div>
-      </div>
-    </div>
-
-    <div class="chk-grid">
-      <label class="chk"><input type="checkbox" name="use24h" id="use24h" value="1">24-hour clock format</label>
-      <label class="chk"><input type="checkbox" name="hourlyChime" id="hourlyChime" value="1">Hourly visual chime</label>
-      <label class="chk"><input type="checkbox" name="pixelShift" id="pixelShift" value="1">Pixel-shift burn-in protection</label>
-    </div>
-    <button type="submit">Save &amp; Apply All Settings</button>
-  </form>
-
-  <section class="card span-bak">
-    <div class="card-head"><h2>Backup &amp; Firmware</h2></div>
-    <label class="chk"><input type="checkbox" id="expSec">Include passwords/API key in export</label>
-    <div class="row">
-      <button class="sec" onclick="exportCfg()">Export Config</button>
-      <button class="sec" onclick="document.getElementById('impFile').click()">Import Config</button>
-    </div>
-    <input type="file" id="impFile" accept=".json,application/json" style="display:none" onchange="importCfg(this.files[0])">
-    <div class="row">
-      <a class="btn sec" href="/update">Firmware Update</a>
-      <a class="btn sec" href="/logs">Live Logs</a>
-    </div>
-    <div id="bakStatus" class="note"></div>
-  </section>
-
-  <section class="card span-diag">
-    <div class="card-head"><h2>System Diagnostics</h2><span class="badge">Live Telemetry</span></div>
-    <div class="stats" id="sysStat"></div>
-  </section>
-</main>
-
-<script>
-let state={};
-async function loadState(){
-  const r=await fetch('/api/state'); state=await r.json();
-  document.getElementById('statusLine').textContent=
-    (state.apMode?(state.wifiSsid?'AP (Retrying WiFi)':'Setup AP'):(state.wifiConnected?'WiFi: '+state.ip:'WiFi: Reconnecting'))+' • Mode '+state.mode+
-    (state.sleep?' (Sleeping)':(state.deepSleep?' (Deep Sleep)':''))+(state.weatherOk?' • '+state.temp+(state.units==='metric'?'°C':'°F')+' '+state.cond:'');
-  document.getElementById('sleepBtn').textContent=state.sleep?'Wake':'Sleep';
-  document.getElementById('briRange').value=state.brightness;
-  document.getElementById('briVal').textContent=state.brightness;
-  for(const b of document.querySelectorAll('[data-mode]')){
-    const on=Number(b.dataset.mode)===Number(state.mode);
-    b.classList.toggle('active',on);
-    b.setAttribute('aria-pressed',on?'true':'false');
-  }
-  for(const k of ['wifiSsid','owmCity','owmUnits','tzString','utcOffset','transitionStyle','welcomeMsg','welcomeAnim','welcomeSize','welcomeSpeed','welcomeAlign','msgAnim','msgSize','msgSpeed','msgAlign','nightBrightness','nightStartHour','nightEndHour','deepSleepStartHour','deepSleepEndHour','deepSleepWakeSec','eventLabel','eventMonth','eventDay','alexaName','otaHostname','mqttHost','mqttPort','mqttUser','mqttPrefix']){
-    const el=document.getElementById(k); if(el && state[k]!==undefined) el.value=state[k];
-  }
-  for(const k of ['nightEnabled','sunAutoDim','deepSleepEnabled','use24h','hourlyChime','pixelShift','welcomeEnabled','alexaEnabled','otaEnabled','mqttEnabled']){
-    const el=document.getElementById(k); if(el) el.checked=!!state[k];
-  }
-  const tNames=['Idle','Countdown running','Countdown paused','ALARM! Tap to dismiss','Stopwatch running','Stopwatch paused'];
-  let tSec=state.timerSec||0;
-  let tFmt=String(Math.floor(tSec/60)).padStart(2,'0')+':'+String(tSec%60).padStart(2,'0');
-  document.getElementById('tmStatus').textContent=
-    tNames[state.timerState||0]+((state.timerState||0)>0?' ('+tFmt+')':'')+
-    (state.unreadAlert?' • Unread Alert':'');
-  const chips=[
-    'Heap: '+state.freeHeap+' B',
-    'RSSI: '+(state.rssi!==undefined?state.rssi+' dBm':'—'),
-    'Uptime: '+state.uptime+' s',
-    'Time: '+(state.timeSynced?'Synced':'Waiting'),
-    'MQTT: '+(state.mqttEnabled?(state.mqttConnected?'Connected':'Offline'):'Off')
-  ];
-  if(state.sunrise) chips.push('Rise: '+state.sunrise);
-  if(state.sunset) chips.push('Set: '+state.sunset);
-  if(state.weatherOk){
-    chips.push('RH: '+state.humidity+'%');
-    chips.push('FL: '+state.feelsLike+(state.units==='metric'?'°C':'°F'));
-    chips.push('Wind: '+state.wind+(state.units==='metric'?' m/s':' mph'));
-  }
-  if(state.forecastOk) chips.push('Hi/Lo: '+state.fcMax+'/'+state.fcMin+(state.rainSoon?' (Rain)':''));
-  document.getElementById('sysStat').innerHTML=chips.map(c=>'<span class="chip">'+c+'</span>').join('');
-}
-async function tmr(cmd){
-  const min=Number(document.getElementById('tmMin').value)||25;
-  await fetch('/api/timer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:cmd,minutes:min})});
-  loadState(); drawPreview();
-}
-async function previewWelcome(){
-  await ctl({welcomeMsg:document.getElementById('welcomeMsg').value.trim()||'WELCOME',welcomeEnabled:document.getElementById('welcomeEnabled').checked,welcomeAnim:Number(document.getElementById('welcomeAnim').value),welcomeSize:Number(document.getElementById('welcomeSize').value),welcomeSpeed:Number(document.getElementById('welcomeSpeed').value),welcomeAlign:Number(document.getElementById('welcomeAlign').value)});
-  act('welcome');
-}
-async function ctl(obj){
-  await fetch('/api/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)});
-  loadState(); drawPreview();
-}
-async function act(name){
-  const r=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:name})});
-  document.getElementById('msgStatus').textContent=r.ok?('Done: '+name):'Action failed';
-  loadState(); drawPreview();
-}
-async function sendMsg(){
-  const t=document.getElementById('scrollTxt').value.trim();
-  if(!t) return;
-  const rep=Number(document.getElementById('msgRep').value)||1;
-  const pri=document.getElementById('msgPri').checked?1:0;
-  const r=await fetch('/api/message',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:t,repeats:rep,priority:pri})});
-  document.getElementById('msgStatus').textContent=r.ok?(pri?'Alert sent!':'Queued!'):'Failed';
-}
-async function drawPreview(){
-  if(!document.getElementById('livePrev').checked || document.visibilityState!=='visible') return;
-  try{
-    const r=await fetch('/api/framebuffer'); const d=await r.json();
-    const cv=document.getElementById('ledCanvas'), ctx=cv.getContext('2d');
-    const w=d.w||32, h=d.h||16, s=16;
-    if(cv.width!==w*s||cv.height!==h*s){cv.width=w*s;cv.height=h*s;}
-    ctx.fillStyle='#070404'; ctx.fillRect(0,0,cv.width,cv.height);
-    const hex=d.hex||'';
-    const valBri=(d.bri!==undefined?d.bri:8)/15;
-    const redAlpha=0.35+0.65*valBri;
-    const onColor='rgba(255,42,42,'+redAlpha.toFixed(2)+')';
-    ctx.shadowColor='#ff2a2a';
-    for(let y=0;y<h;y++){
-      const page=(y>>3), bit=(1<<(y&7));
-      for(let x=0;x<w;x++){
-        const idx=(page*w+x)*2;
-        const val=parseInt(hex.substr(idx,2),16)||0;
-        const on=!d.sleeping && (val&bit);
-        ctx.shadowBlur=on?(3+valBri*9):0;
-        ctx.beginPath();
-        ctx.arc(x*s+8,y*s+8,5.6,0,6.283);
-        ctx.fillStyle=on?onColor:'#240c0c';
-        ctx.fill();
-      }
-    }
-    ctx.shadowBlur=0;
-  }catch(e){}
-}
-function exportCfg(){
-  const inc=document.getElementById('expSec').checked?'1':'0';
-  window.location='/api/export?includeSecrets='+inc;
-}
-async function importCfg(file){
-  if(!file) return;
-  const txt=await file.text();
-  const r=await fetch('/api/import',{method:'POST',headers:{'Content-Type':'application/json'},body:txt});
-  document.getElementById('bakStatus').textContent=r.ok?'Config restored & applied!':'Import failed';
-  if(r.ok) loadState();
-}
-loadState(); drawPreview(); setInterval(drawPreview,500);
-</script>
-</body>
-</html>)rawliteral";
-
+// Portal HTML source lives in portal_ui.html and is pre-compressed into portal_ui_gz.h
 static void handleRoot() {
-  webServer.send_P(200, "text/html", PORTAL_HTML);
+  webServer.sendHeader("Content-Encoding", "gzip");
+  webServer.sendHeader("Cache-Control", "no-cache");
+  webServer.send_P(200, "text/html",
+                   reinterpret_cast<const char *>(PORTAL_HTML_GZ),
+                   PORTAL_HTML_GZ_LEN);
 }
 
 static void handleManifest() {
@@ -1017,6 +401,7 @@ static void handleApiLogs() {
     return;
   String out;
   writeLogsJson(out);
+  webServer.sendHeader("Cache-Control", "no-store");
   webServer.send(200, "application/json", out);
 }
 
@@ -1041,7 +426,7 @@ static void handleApiTimer() {
 }
 
 static void handleApiState() {
-  StaticJsonDocument<896> doc;
+  StaticJsonDocument<1536> doc;
   doc["mode"] = cfg.mode;
   doc["brightness"] = cfg.brightness;
   doc["sleep"] = (bool)cfg.sleepMode;
@@ -1067,6 +452,14 @@ static void handleApiState() {
                            : WiFi.localIP().toString();
   doc["uptime"] = millis() / 1000UL;
   doc["freeHeap"] = ESP.getFreeHeap();
+  doc["heapFrag"] = ESP.getHeapFragmentation();
+  doc["maxFreeBlock"] = ESP.getMaxFreeBlockSize();
+  doc["cpuMhz"] = ESP.getCpuFreqMHz();
+  doc["sketchUsed"] = ESP.getSketchSize();
+  doc["sketchFree"] = ESP.getFreeSketchSpace();
+  doc["resetReason"] = bootResetReason;
+  doc["loopHz"] = perfLoopHz;
+  doc["hostname"] = cfg.otaHostname;
   if (!apModeActive && WiFi.status() == WL_CONNECTED)
     doc["rssi"] = WiFi.RSSI();
   doc["mqttConnected"] = isMqttConnected();
@@ -1145,12 +538,15 @@ static void handleApiState() {
   doc["mqttPrefix"] = cfg.mqttPrefix;
 
   String out;
+  out.reserve(1280);
   serializeJson(doc, out);
+  webServer.sendHeader("Cache-Control", "no-store");
   webServer.send(200, "application/json", out);
 }
 
 static void handleApiFramebuffer() {
   uint8_t bri = (lastSentBrightness <= 15) ? lastSentBrightness : cfg.brightness;
+  webServer.sendHeader("Cache-Control", "no-store");
   if (cfg.sleepMode) {
     char resp[72];
     snprintf(resp, sizeof(resp),
@@ -1177,7 +573,7 @@ static void handleApiExport() {
   if (!requireWebAuth())
     return;
   bool includeSecrets = (webServer.arg("includeSecrets") == "1");
-  StaticJsonDocument<896> doc;
+  StaticJsonDocument<1280> doc;
   doc["version"] = CFG_VERSION;
   doc["wifiSsid"] = cfg.wifiSsid;
   doc["owmCity"] = cfg.owmCity;
@@ -1227,6 +623,7 @@ static void handleApiExport() {
     doc["mqttPass"] = cfg.mqttPass;
   }
   String out;
+  out.reserve(1280);
   serializeJsonPretty(doc, out);
   webServer.sendHeader("Content-Disposition",
                        "attachment; filename=\"dotclock-config.json\"");
@@ -1236,8 +633,8 @@ static void handleApiExport() {
 static void handleApiImport() {
   if (!requireWebAuth())
     return;
-  StaticJsonDocument<896> doc;
-  if (deserializeJson(doc, webServer.arg("plain"))) {
+  StaticJsonDocument<1280> doc;
+  if (deserializeJson(doc, webServer.arg("plain")) || doc.overflowed()) {
     webServer.send(400, "application/json", "{\"ok\":false}");
     return;
   }
@@ -1626,9 +1023,12 @@ static void handleSave() {
   if (webServer.hasArg("eventDay"))
     cfg.eventDay = (uint8_t)constrain(webServer.arg("eventDay").toInt(), 1, 31);
   if (webServer.hasArg("clearWebPin")) {
+    if (cfg.webPin[0] != '\0')
+      logEvent("Web PIN cleared (reboot for /update)");
     cfg.webPin[0] = '\0';
   } else if (webServer.hasArg("webPin") && webServer.arg("webPin").length() > 0) {
     copyStr(cfg.webPin, sizeof(cfg.webPin), webServer.arg("webPin").c_str());
+    logEvent("Web PIN updated (reboot for /update)");
   }
   if (webServer.hasArg("nightBrightness"))
     cfg.nightBrightness =
@@ -1781,6 +1181,7 @@ static void startWebPortal() {
   }
 
 #if ENABLE_ALEXA
+  initAlexaIds();
   if (cfg.alexaEnabled && !apModeActive)
     startAlexaSsdp();
   else

@@ -99,6 +99,10 @@ unsigned long lastFadeStepMs = 0;
 uint8_t fadeCurrent = 8;
 uint8_t ambientFrame = 0;
 unsigned long lastAmbientStepMs = 0;
+uint16_t perfLoopHz = 0;
+char bootResetReason[32] = "Unknown";
+static uint16_t perfLoopAccum = 0;
+static unsigned long perfLoopWindowMs = 0;
 bool weatherAttempted = false;
 bool weatherAvailable = false;
 bool lastWeatherOk = false;
@@ -269,11 +273,11 @@ void printChar(unsigned char c, const uint8_t *font);
 void printString(const char *s, const uint8_t *font);
 
 static void (*const faces[])() = {
-    drawTime0,      drawTime1,      drawTime2,     drawTempFace,
-    drawBrightnessFace, drawTimerFace, drawBinaryFace, drawBarsFace,
-    drawEventFace,  drawMatrixFace, drawAnalogFace, drawStackedFace,
-    drawBounceFace, drawSkylineFace, drawEcgFace,  drawPacmanFace,
-    drawHourglassFace, drawPongFace, drawWaveFace, drawStarfieldFace};
+    drawTime0,          drawTime1,       drawTime2,      drawTempFace,
+    drawBrightnessFace, drawTimerFace,   drawBinaryFace, drawBarsFace,
+    drawEventFace,      drawMatrixFace,  drawAnalogFace, drawStackedFace,
+    drawBounceFace,     drawSkylineFace, drawEcgFace,    drawPacmanFace,
+    drawHourglassFace,  drawPongFace,    drawWaveFace,   drawStarfieldFace};
 const int NUM_FACES = sizeof(faces) / sizeof(faces[0]);
 
 // === Config & state helpers ===
@@ -350,6 +354,8 @@ void switchMode(int newMode) {
   cfg.mode = (uint8_t)newMode;
   if (oldMode != cfg.mode) {
     marqueeActive = false;
+    marqueePriority = 0;
+    lastSentBrightness = 255;
     if (cfg.sleepMode)
       setSleepMode(false);
     startSlideTransition(faces[oldMode], faces[cfg.mode]);
@@ -396,7 +402,8 @@ void timerStartCountdown(uint16_t minutes) {
 void timerPauseResume() {
   unsigned long now = millis();
   if (timerState == 1) {
-    timerRemainingMs = (long)(timerTargetMs - now) > 0 ? (timerTargetMs - now) : 0;
+    timerRemainingMs =
+        (long)(timerTargetMs - now) > 0 ? (timerTargetMs - now) : 0;
     timerState = 2;
     logEvent("Timer paused");
   } else if (timerState == 2) {
@@ -493,9 +500,8 @@ void normalizeMarqueeText(char *dst, size_t dstSize, const char *src) {
   dst[out] = '\0';
 }
 
-static uint8_t resolveMessageSize(const char *clean, uint8_t req,
-                                  char *outL0, size_t s0,
-                                  char *outL1, size_t s1) {
+static uint8_t resolveMessageSize(const char *clean, uint8_t req, char *outL0,
+                                  size_t s0, char *outL1, size_t s1) {
   outL0[0] = '\0';
   outL1[0] = '\0';
   int w = stringWidth(clean, font3x7);
@@ -904,16 +910,16 @@ void connectWifiOrStartAp() {
       WiFi.begin(cfg.wifiSsid, cfg.wifiPass);
     Serial.print(F("Setup AP IP: "));
     Serial.println(WiFi.softAPIP());
-    scrollMessageBlocking(hasSsid ? "RETRY WIFI AP 192.168.4.1"
-                                  : "SETUP AP 192.168.4.1",
-                          28);
+    scrollMessageBlocking(
+        hasSsid ? "RETRY WIFI AP 192.168.4.1" : "SETUP AP 192.168.4.1", 28);
   }
 
   startWebPortal();
   startMdns();
   initOta();
   initMqtt();
-  logEventF("Net up (%s)", apModeActive ? "AP" : WiFi.localIP().toString().c_str());
+  logEventF("Net up (%s)",
+            apModeActive ? "AP" : WiFi.localIP().toString().c_str());
   prevScrValid = false;
 }
 
@@ -925,7 +931,8 @@ void handleWifiRecovery() {
 
   if (apModeActive) {
     if (connectedNow) {
-      // Router came up after boot (e.g. post power cut) — switch cleanly to STA!
+      // Router came up after boot (e.g. post power cut) — switch cleanly to
+      // STA!
       apModeActive = false;
       wasWifiConnected = true;
       WiFi.softAPdisconnect(true);
@@ -1024,6 +1031,8 @@ void setup() {
   lastShutdownState = (cfg.sleepMode != 0);
 
   pinMode(TOUCH_PIN, INPUT);
+  copyStr(bootResetReason, sizeof(bootResetReason),
+          ESP.getResetReason().c_str());
   logEvent("Boot: Dot Matrix Clock");
 
   connectWifiOrStartAp();
@@ -1100,6 +1109,12 @@ void handleCompletedTaps(uint8_t taps) {
 void loop() {
   curTime = millis();
   dots = (curTime % 1000) < 500;
+  perfLoopAccum++;
+  if ((curTime - perfLoopWindowMs) >= 1000) {
+    perfLoopHz = perfLoopAccum;
+    perfLoopAccum = 0;
+    perfLoopWindowMs = curTime;
+  }
 
   // Web portal, captive DNS, Alexa SSDP responder, and WiFi auto-recovery
   handleWifiRecovery();
@@ -1153,7 +1168,8 @@ void loop() {
           setSleepMode(false);
         if (inDeepSleepWindow()) {
           deepSleepTempWake = true;
-          deepSleepWakeUntilMs = curTime + (unsigned long)cfg.deepSleepWakeSec * 1000UL;
+          deepSleepWakeUntilMs =
+              curTime + (unsigned long)cfg.deepSleepWakeSec * 1000UL;
         }
         logEvent("Touch wake");
       } else if (marqueeActive && marqueePriority > 0) {
@@ -1165,6 +1181,8 @@ void loop() {
         prevScrValid = false;
         lastSentBrightness = 255;
         logEvent("Alert dismissed by touch");
+        if (msgQCount > 0)
+          startNextQueuedMessage();
       } else if (unreadAlert) {
         // Acknowledge persistent unread dot cleanly
         unreadAlert = false;
@@ -1216,7 +1234,8 @@ void loop() {
     }
   }
 
-  // Resolve pending multi-tap sequence once window expires (or immediately on 3 taps)
+  // Resolve pending multi-tap sequence once window expires (or immediately on 3
+  // taps)
   if (pendingTaps > 0 &&
       (pendingTaps >= 3 || (curTime - lastTapReleaseMs) > MULTI_TAP_MS)) {
     uint8_t taps = pendingTaps;
@@ -1242,7 +1261,8 @@ void loop() {
 
   // Brightness & power management (with smooth fading & scheduled deep sleep)
   bool deepSleeping = inDeepSleepWindow() && !deepSleepTempWake &&
-                      timerState != 3 && !(marqueeActive && marqueePriority > 0);
+                      timerState != 3 &&
+                      !(marqueeActive && marqueePriority > 0);
   bool displayOff = cfg.sleepMode || deepSleeping;
   bool overrideNight = inBrightnessAdjust || (cfg.mode == 4);
   uint8_t targetBrightness =
@@ -1317,7 +1337,7 @@ void loop() {
     ESP.restart();
   }
 
-  delay(5);
+  delay(2);
 }
 
 // === Drawing & Animation Helpers ===
@@ -1461,13 +1481,15 @@ bool stepMarquee() {
             memcpy(t1, marqueeLine1, c1);
             t1[c1] = '\0';
             yPos = 1;
-            xPos = alignedX(stringWidth(marqueeLine1, font3x7), marqueeAlignUsed);
+            xPos =
+                alignedX(stringWidth(marqueeLine1, font3x7), marqueeAlignUsed);
             printString(t1, font3x7);
           }
         } else {
-          char partial[32];
-          int p = (chars < (int)sizeof(partial) - 1) ? chars
-                                                     : ((int)sizeof(partial) - 1);
+          char partial[sizeof(marqueeBuf)];
+          int p = (chars < (int)sizeof(partial) - 1)
+                      ? chars
+                      : ((int)sizeof(partial) - 1);
           memcpy(partial, marqueeBuf, p);
           partial[p] = '\0';
           int sx = alignedX(marqueeWidth, marqueeAlignUsed);
@@ -1538,7 +1560,8 @@ bool stepMarquee() {
   } else {
     // 5: Sparkle pixel dissolve in -> hold -> out
     if (marqueePhase == 0 || marqueePhase == 2) {
-      int thresh = (marqueePhase == 0) ? (marqueeStep * 2) : (32 - marqueeStep * 2);
+      int thresh =
+          (marqueePhase == 0) ? (marqueeStep * 2) : (32 - marqueeStep * 2);
       for (int page = 0; page < NUM_PAGES; ++page) {
         int base = page * LINE_WIDTH;
         for (int x = 0; x < LINE_WIDTH; ++x) {
@@ -1639,8 +1662,7 @@ bool shouldRedraw() {
   static bool pStale = false;
   static bool pUnreadBlink = false;
 
-  uint8_t shownBright =
-      inBrightnessAdjust ? currentBrightness : cfg.brightness;
+  uint8_t shownBright = inBrightnessAdjust ? currentBrightness : cfg.brightness;
   uint8_t weatherSub = (uint8_t)((curTime / 4000UL) % 3);
   uint8_t dateSub = (uint8_t)((curTime / 4000UL) % 2);
   bool unreadBlink = unreadAlert && ((curTime / 500UL) & 1);
@@ -1666,27 +1688,26 @@ bool shouldRedraw() {
   }
   lastWeatherSubPhase = weatherSub;
 
-  // Advance ambient animation frame only for animated modes (~8 fps vs 200 fps!)
-  bool isAnimMode = (cfg.mode == 8 || cfg.mode == 9 || cfg.mode == 12 ||
-                     cfg.mode == 13 || cfg.mode >= 14 ||
-                     timerState == 1 || timerState == 4 || timerState == 3);
+  // Advance ambient animation frame only for animated modes (~8 fps vs 200
+  // fps!)
+  bool isAnimMode =
+      (cfg.mode == 8 || cfg.mode == 9 || cfg.mode == 12 || cfg.mode == 13 ||
+       cfg.mode >= 14 || timerState == 1 || timerState == 4 || timerState == 3);
   if (isAnimMode && (curTime - lastAmbientStepMs) >= 120) {
     lastAmbientStepMs = curTime;
     ambientFrame++;
   }
 
   bool dirty = !prevScrValid || cfg.mode != pMode || timeSynced != pSynced ||
-               dots != pDots || h != pH || m != pM || s != pS ||
-               day != pDay || month != pMonth || year != pYear ||
-               dayOfWeek != pDow || isPM != pIsPM ||
-               (bool)cfg.use24h != pUse24h || weatherVersion != pWeatherVer ||
-               shownBright != pShownBright || weatherSub != pWeatherSub ||
-               dateSub != pDateSub || pixelShiftOffset != pShift ||
-               condScrollX != pCondScrollX ||
+               dots != pDots || h != pH || m != pM || s != pS || day != pDay ||
+               month != pMonth || year != pYear || dayOfWeek != pDow ||
+               isPM != pIsPM || (bool)cfg.use24h != pUse24h ||
+               weatherVersion != pWeatherVer || shownBright != pShownBright ||
+               weatherSub != pWeatherSub || dateSub != pDateSub ||
+               pixelShiftOffset != pShift || condScrollX != pCondScrollX ||
                (cfg.mode == 3 && weatherIconFrame != pIconFrame) ||
                (isAnimMode && ambientFrame != pAmbientFrame) ||
-               unreadBlink != pUnreadBlink ||
-               isStale != pStale;
+               unreadBlink != pUnreadBlink || isStale != pStale;
   if (!dirty)
     return false;
 
@@ -1835,10 +1856,8 @@ bool stepTransition() {
           uint16_t maskB = (uint16_t)((1UL << progress) - 1);
           uint16_t maskA = (uint16_t)(~maskB);
           uint16_t drop = (uint16_t)(1U << (progress - 1));
-          uint16_t colA =
-              (uint16_t)tbufA[x] | ((uint16_t)tbufA[cols + x] << 8);
-          uint16_t colB =
-              (uint16_t)tbufB[x] | ((uint16_t)tbufB[cols + x] << 8);
+          uint16_t colA = (uint16_t)tbufA[x] | ((uint16_t)tbufA[cols + x] << 8);
+          uint16_t colB = (uint16_t)tbufB[x] | ((uint16_t)tbufB[cols + x] << 8);
           uint16_t out = (colA & maskA) | (colB & maskB) | drop;
           scr[x] = (uint8_t)(out & 0xFF);
           scr[cols + x] = (uint8_t)((out >> 8) & 0xFF);
@@ -1935,7 +1954,8 @@ void drawTime1() {
   int wM = stringWidth(mBuf, digits5x16rn);
   int wS = stringWidth("00", font3x7);
 
-  // Use 1px spacing around colon when it fits; tighten to 0px for wide 24h hours
+  // Use 1px spacing around colon when it fits; tighten to 0px for wide 24h
+  // hours
   int colonPad = 1;
   int totalW = wH + colonPad + colonW + colonPad + wM + 1 + wS;
   if (totalW > LINE_WIDTH) {
@@ -2105,7 +2125,8 @@ void drawTempFace() {
   xPos = startX + wNum + spacer;
   printString(unit, font3x7);
 
-  // Row 1 cycles every 4s: condition, humidity, feels-like, Hi/Lo (+ rain alert)
+  // Row 1 cycles every 4s: condition, humidity, feels-like, Hi/Lo (+ rain
+  // alert)
   uint8_t phases = forecastAvailable ? (forecastRainSoon ? 5 : 4) : 3;
   uint8_t sub = (uint8_t)((curTime / 4000UL) % phases);
   char line2[32];
@@ -2181,8 +2202,8 @@ void drawTimerFace() {
     mm = 99;
 
   snprintf(txt, sizeof(txt), "%02d:%02d", mm, ss);
-  int wTime = stringWidth("00", digits5x8rn) * 2 + 1 +
-              charWidth(':', digits5x8rn) + 1;
+  int wTime =
+      stringWidth("00", digits5x8rn) * 2 + 1 + charWidth(':', digits5x8rn) + 1;
   int colonW = charWidth(':', digits5x8rn);
   yPos = 0;
   xPos = (LINE_WIDTH - wTime) / 2;
@@ -2238,41 +2259,26 @@ void drawBarsFace() {
     return;
   }
   clr();
-  yPos = 0;
-  char hb[4], mb[4];
-  if (cfg.use24h)
-    snprintf(hb, sizeof(hb), "%02d", h24);
-  else
-    snprintf(hb, sizeof(hb), "%d", h);
-  snprintf(mb, sizeof(mb), "%02d", m);
+  drawBold5x10TimeRow0();
 
-  int colonW = charWidth(':', digits5x8rn);
-  int wH = stringWidth(hb, digits5x8rn);
-  int wM = stringWidth(mb, digits5x8rn);
-  int totalW = wH + 1 + colonW + 1 + wM;
-  xPos = (LINE_WIDTH - totalW) / 2;
-  if (xPos < 0)
-    xPos = 0;
-  printString(hb, digits5x8rn);
-  if (dots)
-    printCharX(':', digits5x8rn, xPos);
-  xPos += colonW + 1;
-  printString(mb, digits5x8rn);
-
-  // 3 stacked horizontal progress bars on row 1 (day / hour / minute)
+  // 3 cleanly separated full-width progress bars below bold 5x10 time
   int dayBar = ((h24 * 60 + m) * LINE_WIDTH) / 1440;
   int hrBar = ((m * 60 + s) * LINE_WIDTH) / 3600;
-  int minBar = (s * LINE_WIDTH) / 60;
+  int secBar = (s * LINE_WIDTH) / 60;
   for (int x = 0; x < LINE_WIDTH; ++x) {
-    uint8_t b = 0;
-    if (x < dayBar)
-      b |= 0x06; // rows 9..10
-    if (x < hrBar)
-      b |= 0x30; // rows 12..13
-    if (x < minBar)
-      b |= 0x80; // row 15
-    scr[LINE_WIDTH + x] = b;
+    if (x < dayBar || (x == 0 && dayBar == 0))
+      setPx(x, 11);
+    if (x < hrBar || (x == 0 && hrBar == 0))
+      setPx(x, 13);
+    if (x < secBar)
+      setPx(x, 15);
   }
+  // Pulsing live head pixel on the seconds bar
+  if (dots && secBar < LINE_WIDTH)
+    setPx(secBar, 15);
+  // Subtle right-end anchor ticks on empty bars
+  setPx(LINE_WIDTH - 1, 11);
+  setPx(LINE_WIDTH - 1, 13);
 }
 
 int daysUntilEvent() {
@@ -2286,12 +2292,14 @@ int daysUntilEvent() {
   cur.tm_hour = 0;
   cur.tm_min = 0;
   cur.tm_sec = 0;
+  cur.tm_isdst = -1;
   time_t today0 = mktime(&cur);
 
   struct tm ev = cur;
   ev.tm_mon = cfg.eventMonth - 1;
   ev.tm_mday = cfg.eventDay;
   ev.tm_year = cur.tm_year;
+  ev.tm_isdst = -1;
   time_t evTime = mktime(&ev);
   if (evTime < today0) {
     ev.tm_year += 1;
@@ -2341,64 +2349,139 @@ void drawEventFace() {
 
 void drawMatrixFace() {
   clr();
-  // Ambient digital-rain falling streaks
-  for (int x = 0; x < LINE_WIDTH; x += 2) {
+  // Richer multi-speed falling digital rain across full width
+  for (int x = 0; x < LINE_WIDTH; ++x) {
+    if ((x & 1) == 1 && (x % 3) != 0)
+      continue; // balanced density so rain reads clearly
     uint8_t speed = (uint8_t)(1 + ((x * 5 + 3) % 3));
     uint8_t head = (uint8_t)((ambientFrame * speed + (x * 7)) % 22);
-    for (int t = 0; t < 4; ++t) {
+    int tail = (x % 4 == 0) ? 5 : 3;
+    for (int t = 0; t < tail; ++t) {
       int y = (int)head - t;
-      if (y >= 0 && y < 16)
-        scr[(y >> 3) * LINE_WIDTH + x] |= (uint8_t)(1U << (y & 7));
-    }
-  }
-
-  // Float centered HH:MM in a clean dark halo box
-  if (timeSynced) {
-    char tb[8];
-    if (cfg.use24h)
-      snprintf(tb, sizeof(tb), "%02d %02d", h24, m);
-    else
-      snprintf(tb, sizeof(tb), "%d %02d", h, m);
-    int wT = stringWidth(tb, font3x7);
-    int sx = (LINE_WIDTH - wT) / 2;
-    if (sx < 1)
-      sx = 1;
-    // Clear halo
-    for (int x = sx - 2; x <= sx + wT + 1; ++x) {
-      if (x >= 0 && x < LINE_WIDTH) {
-        scr[x] &= ~0xF8;
-        scr[LINE_WIDTH + x] &= ~0x0F;
-      }
-    }
-    // Render time vertically centered via temporary shift
-    byte tmp[LINE_WIDTH];
-    memset(tmp, 0, sizeof(tmp));
-    byte saved[LINE_WIDTH];
-    memcpy(saved, scr, LINE_WIDTH);
-    memset(scr, 0, LINE_WIDTH);
-    yPos = 0;
-    xPos = sx;
-    printString(tb, font3x7);
-    memcpy(tmp, scr, LINE_WIDTH);
-    memcpy(scr, saved, LINE_WIDTH);
-    for (int x = 0; x < LINE_WIDTH; ++x) {
-      scr[x] |= (uint8_t)(tmp[x] << 4);
-      scr[LINE_WIDTH + x] |= (uint8_t)(tmp[x] >> 4);
-    }
-    // Blinking middle separator dot
-    if (dots) {
-      int cx = sx + stringWidth(cfg.use24h ? "00" : (h > 9 ? "00" : "0"), font3x7) + 1;
-      if (cx >= 0 && cx < LINE_WIDTH) {
-        scr[cx] |= 0x40;             // row 6
-        scr[LINE_WIDTH + cx] |= 0x02; // row 9
+      if (y >= 0 && y < 16) {
+        // Dotted flicker in tail for authentic falling stream feel
+        if (t == 0 || ((y + ambientFrame + x) & 1) == 0 || t == 1)
+          setPx(x, y);
       }
     }
   }
+  // Full-height 16px bold HH:MM punching through with 1px dark halo
+  overlayBigTime16Cutout();
 }
 
 void setPx(int x, int y) {
   if (x >= 0 && x < LINE_WIDTH && y >= 0 && y < (NUM_PAGES * 8))
     scr[(y >> 3) * LINE_WIDTH + x] |= (uint8_t)(1U << (y & 7));
+}
+
+void clrPx(int x, int y) {
+  if (x >= 0 && x < LINE_WIDTH && y >= 0 && y < (NUM_PAGES * 8))
+    scr[(y >> 3) * LINE_WIDTH + x] &= (uint8_t)~(1U << (y & 7));
+}
+
+void togPx(int x, int y) {
+  if (x >= 0 && x < LINE_WIDTH && y >= 0 && y < (NUM_PAGES * 8))
+    scr[(y >> 3) * LINE_WIDTH + x] ^= (uint8_t)(1U << (y & 7));
+}
+
+static bool getBufPx(const byte *buf, int x, int y) {
+  if (x < 0 || x >= LINE_WIDTH || y < 0 || y >= (NUM_PAGES * 8))
+    return false;
+  return (buf[(y >> 3) * LINE_WIDTH + x] & (uint8_t)(1U << (y & 7))) != 0;
+}
+
+static void drawBold5x10TimeRow0() {
+  yPos = 0;
+  char hb[4], mb[4];
+  if (cfg.use24h)
+    snprintf(hb, sizeof(hb), "%02d", h24);
+  else
+    snprintf(hb, sizeof(hb), "%d", h);
+  snprintf(mb, sizeof(mb), "%02d", m);
+
+  int colonW = charWidth(':', digits5x10);
+  int wH = stringWidth(hb, digits5x10);
+  int wM = stringWidth(mb, digits5x10);
+  int totalW = wH + 1 + colonW + 1 + wM;
+  xPos = (LINE_WIDTH - totalW) / 2;
+  if (xPos < 0)
+    xPos = 0;
+  printString(hb, digits5x10);
+  if (dots)
+    printCharX(':', digits5x10, xPos);
+  xPos += colonW + 1;
+  printString(mb, digits5x10);
+}
+
+static void overlayTextShifted(const char *str, const uint8_t *font, int sx,
+                               int sy) {
+  byte saved[SCR_BYTES];
+  memcpy(saved, scr, SCR_BYTES);
+  memset(scr, 0, SCR_BYTES);
+  yPos = 0;
+  xPos = sx;
+  printString(str, font);
+  byte tmp[SCR_BYTES];
+  memcpy(tmp, scr, SCR_BYTES);
+  memcpy(scr, saved, SCR_BYTES);
+  for (int x = 0; x < LINE_WIDTH; ++x) {
+    uint16_t col = (uint16_t)tmp[x] | ((uint16_t)tmp[LINE_WIDTH + x] << 8);
+    if (sy > 0)
+      col <<= sy;
+    else if (sy < 0)
+      col >>= (-sy);
+    scr[x] |= (uint8_t)(col & 0xFF);
+    scr[LINE_WIDTH + x] |= (uint8_t)((col >> 8) & 0xFF);
+  }
+}
+
+// Overlay full-height 16px bold HH:MM with a 1px dark halo cutout
+static void overlayBigTime16Cutout() {
+  if (!timeSynced)
+    return;
+  byte bg[SCR_BYTES];
+  memcpy(bg, scr, SCR_BYTES);
+  memset(scr, 0, SCR_BYTES);
+
+  char hb[4], mb[4];
+  if (cfg.use24h)
+    snprintf(hb, sizeof(hb), "%02d", h24);
+  else
+    snprintf(hb, sizeof(hb), "%d", h);
+  snprintf(mb, sizeof(mb), "%02d", m);
+
+  int colonW = charWidth(':', digits5x16rn);
+  int wH = stringWidth(hb, digits5x16rn);
+  int wM = stringWidth(mb, digits5x16rn);
+  int totalW = wH + 1 + colonW + 1 + wM;
+  int sx = (LINE_WIDTH - totalW) / 2;
+  if (sx < 0)
+    sx = 0;
+  yPos = 0;
+  xPos = sx;
+  printString(hb, digits5x16rn);
+  if (dots)
+    printCharX(':', digits5x16rn, xPos);
+  xPos += colonW + 1;
+  printString(mb, digits5x16rn);
+
+  byte fg[SCR_BYTES];
+  memcpy(fg, scr, SCR_BYTES);
+  memcpy(scr, bg, SCR_BYTES);
+
+  // Carve 1px dark halo around every lit digit pixel so background never bleeds
+  for (int y = 0; y < 16; ++y) {
+    for (int x = 0; x < LINE_WIDTH; ++x) {
+      if (getBufPx(fg, x, y)) {
+        for (int dy = -1; dy <= 1; ++dy) {
+          for (int dx = -1; dx <= 1; ++dx)
+            clrPx(x + dx, y + dy);
+        }
+      }
+    }
+  }
+  for (int i = 0; i < SCR_BYTES; ++i)
+    scr[i] |= fg[i];
 }
 
 void drawLinePx(int x0, int y0, int x1, int y1) {
@@ -2428,28 +2511,32 @@ void drawAnalogFace() {
   }
   clr();
 
-  // Analog dial centered at (7, 7), radius 7 on left half (0..14 x 0..14)
+  // Crisp 15x15 analog dial centered at (7, 7)
   const int cx = 7, cy = 7;
-  // Crisp outer circle outline (12..3..6..9 cardinal ticks + ring dots)
-  static const int8_t dialPts[][2] = {
-      {7, 0},  {4, 1},  {10, 1}, {1, 4},  {13, 4}, {0, 7},  {14, 7},
-      {1, 10}, {13, 10}, {4, 13}, {10, 13}, {7, 14}, {2, 2}, {12, 2},
-      {2, 12}, {12, 12}};
+  static const int8_t dialPts[][2] = {{7, 0},   {4, 1},  {10, 1},  {1, 4},
+                                      {13, 4},  {0, 7},  {14, 7},  {1, 10},
+                                      {13, 10}, {4, 13}, {10, 13}, {7, 14},
+                                      {2, 2},   {12, 2}, {2, 12},  {12, 12}};
   for (size_t i = 0; i < sizeof(dialPts) / sizeof(dialPts[0]); ++i)
     setPx(dialPts[i][0], dialPts[i][1]);
 
-  // Hour hand (length 3.5) and Minute hand (length 5.6)
+  // Hour hand (length 3.2) and Minute hand (length 5.3)
   float hAng = ((float)(h24 % 12) + (float)m / 60.0f) * (2.0f * PI / 12.0f) -
                (PI / 2.0f);
-  float mAng = ((float)m + (float)s / 60.0f) * (2.0f * PI / 60.0f) -
-               (PI / 2.0f);
-  drawLinePx(cx, cy, cx + (int)roundf(cosf(hAng) * 3.2f),
-             cy + (int)roundf(sinf(hAng) * 3.2f));
+  float mAng =
+      ((float)m + (float)s / 60.0f) * (2.0f * PI / 60.0f) - (PI / 2.0f);
+  float sAng = (float)s * (2.0f * PI / 60.0f) - (PI / 2.0f);
+  drawLinePx(cx, cy, cx + (int)roundf(cosf(hAng) * 3.1f),
+             cy + (int)roundf(sinf(hAng) * 3.1f));
   drawLinePx(cx, cy, cx + (int)roundf(cosf(mAng) * 5.2f),
              cy + (int)roundf(sinf(mAng) * 5.2f));
+  // Orbiting second pip just inside rim
+  if (dots)
+    setPx(cx + (int)roundf(cosf(sAng) * 6.0f),
+          cy + (int)roundf(sinf(sAng) * 6.0f));
   setPx(cx, cy);
 
-  // Digital stacked HH / MM on right side (cols 18..31)
+  // Bold stacked HH (rows 0..6) and MM (rows 9..15) using digits6x7 on right
   char hb[4], mb[4];
   if (cfg.use24h)
     snprintf(hb, sizeof(hb), "%02d", h24);
@@ -2457,17 +2544,13 @@ void drawAnalogFace() {
     snprintf(hb, sizeof(hb), "%02d", h);
   snprintf(mb, sizeof(mb), "%02d", m);
 
-  int rightStart = 17;
-  int rightW = LINE_WIDTH - rightStart;
-  yPos = 0;
-  xPos = rightStart + (rightW - stringWidth(hb, font3x7)) / 2;
-  printString(hb, font3x7);
-  yPos = 1;
-  xPos = rightStart + (rightW - stringWidth(mb, font3x7)) / 2;
-  printString(mb, font3x7);
+  overlayTextShifted(hb, digits6x7, 18, 0);
+  overlayTextShifted(mb, digits6x7, 18, 9);
 
-  if (dots)
+  if (dots) {
     setPx(16, 7);
+    setPx(16, 8);
+  }
 }
 
 void drawStackedFace() {
@@ -2477,34 +2560,43 @@ void drawStackedFace() {
   }
   clr();
 
-  char hb[4], mb[4];
+  char hb[4], mb[4], sb[4];
   if (cfg.use24h)
     snprintf(hb, sizeof(hb), "%02d", h24);
   else
     snprintf(hb, sizeof(hb), "%02d", h);
   snprintf(mb, sizeof(mb), "%02d", m);
+  snprintf(sb, sizeof(sb), "%02d", s);
 
-  // Stacked big HH (row 0) and MM (row 1)
-  yPos = 0;
-  xPos = (LINE_WIDTH - stringWidth(hb, digits5x8rn)) / 2;
-  printString(hb, digits5x8rn);
-  yPos = 1;
-  xPos = (LINE_WIDTH - stringWidth(mb, digits5x8rn)) / 2;
-  printString(mb, digits5x8rn);
+  // Bold stacked HH (rows 0..6) & MM (rows 9..15) on left (x = 1..13)
+  overlayTextShifted(hb, digits6x7, 1, 0);
+  overlayTextShifted(mb, digits6x7, 1, 9);
 
-  // Mirrored vertical seconds progress bars rising up both outer edges
-  int secH = (s * 16) / 60;
-  for (int i = 0; i < secH; ++i) {
-    int y = 15 - i;
-    setPx(0, y);
-    setPx(1, y);
-    setPx(LINE_WIDTH - 2, y);
-    setPx(LINE_WIDTH - 1, y);
+  // Ticking vertical divider between HH/MM and big SS
+  if (dots) {
+    setPx(15, 5);
+    setPx(15, 10);
   }
-  // Tiny PM dot in upper-right inner corner (12h mode)
+  setPx(15, 7);
+  setPx(15, 8);
+
+  // Big 5x10 seconds on right (x = 18..28, centered y = 2..11)
+  overlayTextShifted(sb, digits5x10, 18, 2);
+
+  // Live seconds bar directly beneath SS (x = 18..28, row 14..15)
+  int barW = (s * 11) / 59;
+  for (int i = 0; i <= barW && i < 11; ++i)
+    setPx(18 + i, 14);
+  // Subtle baseline track
+  setPx(18, 15);
+  setPx(23, 15);
+  setPx(28, 15);
+
+  // Tiny PM indicator in upper-right corner (12h mode)
   if (!cfg.use24h && isPM) {
-    setPx(LINE_WIDTH - 4, 0);
-    setPx(LINE_WIDTH - 4, 1);
+    setPx(30, 0);
+    setPx(31, 0);
+    setPx(31, 1);
   }
 }
 
@@ -2514,44 +2606,56 @@ void drawBounceFace() {
     return;
   }
   clr();
-  // Use clean gap space + blinking pixel dot for separator
-  char pure[8];
+  char hb[4], mb[4];
   if (cfg.use24h)
-    snprintf(pure, sizeof(pure), "%02d %02d", h24, m);
+    snprintf(hb, sizeof(hb), "%02d", h24);
   else
-    snprintf(pure, sizeof(pure), "%d %02d", h, m);
-  int wT = stringWidth(pure, font3x7);
-  int maxX = LINE_WIDTH - wT;
+    snprintf(hb, sizeof(hb), "%d", h);
+  snprintf(mb, sizeof(mb), "%02d", m);
+
+  int colonW = charWidth(':', digits5x10);
+  int wH = stringWidth(hb, digits5x10);
+  int wM = stringWidth(mb, digits5x10);
+  int totalW = wH + 1 + colonW + 1 + wM;
+  int maxX = LINE_WIDTH - totalW;
   if (maxX < 0)
     maxX = 0;
-  const int maxY = 9; // 16 - 7
+  const int maxY = 6; // 16 - 10
 
-  // Smooth triangle-wave bounce across full 32x16 matrix (zero drift)
+  // Smooth triangle-wave bounce across full 32x16 matrix (bold 5x10 time!)
   int step = (int)(ambientFrame / 2);
   int px = (maxX > 0) ? (step % (maxX * 2)) : 0;
   if (px > maxX)
     px = maxX * 2 - px;
-  int py = ((step + 3) % (maxY * 2));
+  int py = (step + 2) % (maxY * 2);
   if (py > maxY)
     py = maxY * 2 - py;
 
-  // Render at arbitrary vertical pixel offset py (0..9)
   yPos = 0;
   xPos = px;
-  printString(pure, font3x7);
-  if (dots) {
-    int dotX = px + stringWidth(cfg.use24h ? "00" : (h > 9 ? "00" : "0"), font3x7) + 1;
-    if (dotX >= 0 && dotX < LINE_WIDTH) {
-      scr[dotX] |= 0x14; // rows 2 and 4
-    }
-  }
+  printString(hb, digits5x10);
+  if (dots)
+    printCharX(':', digits5x10, xPos);
+  xPos += colonW + 1;
+  printString(mb, digits5x10);
+
   if (py > 0) {
     for (int x = 0; x < LINE_WIDTH; ++x) {
-      uint16_t col = (uint16_t)scr[x] << py;
+      uint16_t col = (uint16_t)scr[x] | ((uint16_t)scr[LINE_WIDTH + x] << 8);
+      col <<= py;
       scr[x] = (uint8_t)(col & 0xFF);
       scr[LINE_WIDTH + x] = (uint8_t)((col >> 8) & 0xFF);
     }
   }
+  // Wall-bounce impact spark pixels
+  if (px == 0)
+    setPx(0, py + 4);
+  if (px == maxX && maxX > 0)
+    setPx(LINE_WIDTH - 1, py + 4);
+  if (py == 0)
+    setPx(px + totalW / 2, 0);
+  if (py == maxY)
+    setPx(px + totalW / 2, 15);
 }
 
 void drawSkylineFace() {
@@ -2560,62 +2664,26 @@ void drawSkylineFace() {
     return;
   }
   clr();
-  yPos = 0;
-  char hb[4], mb[4];
-  if (cfg.use24h)
-    snprintf(hb, sizeof(hb), "%02d", h24);
-  else
-    snprintf(hb, sizeof(hb), "%d", h);
-  snprintf(mb, sizeof(mb), "%02d", m);
+  drawBold5x10TimeRow0();
 
-  int colonW = charWidth(':', digits5x8rn);
-  int wH = stringWidth(hb, digits5x8rn);
-  int wM = stringWidth(mb, digits5x8rn);
-  int totalW = wH + 1 + colonW + 1 + wM;
-  xPos = (LINE_WIDTH - totalW) / 2;
-  if (xPos < 0)
-    xPos = 0;
-  printString(hb, digits5x8rn);
-  if (dots)
-    printCharX(':', digits5x8rn, xPos);
-  xPos += colonW + 1;
-  printString(mb, digits5x8rn);
-
-  // 10 animated equalizer / city skyline bars across row 1 (y = 9..15)
+  // 10 lively 5-row equalizer columns (y = 11..15) with peak-hold dots
   for (int i = 0; i < 10; ++i) {
     int bx = 1 + i * 3;
-    uint8_t v = (uint8_t)((ambientFrame * 3 + i * 5 + s) % 12);
-    int barH = (v < 6) ? (v + 1) : (12 - v); // 1..6 px height
-    if (barH > 6)
-      barH = 6;
+    uint8_t v = (uint8_t)((ambientFrame * 3 + i * 7 + s * 2) % 10);
+    int barH = (v < 5) ? (v + 1) : (9 - v); // 1..4..5 px
+    if (barH > 4)
+      barH = 4;
     for (int r = 0; r < barH; ++r) {
-      int y = 15 - r;
-      setPx(bx, y);
-      setPx(bx + 1, y);
+      setPx(bx, 15 - r);
+      setPx(bx + 1, 15 - r);
     }
+    // Floating peak-hold dot hovering 1px above bar
+    int peakY = 15 - barH - ((ambientFrame + i) & 1);
+    if (peakY < 11)
+      peakY = 11;
+    setPx(bx, peakY);
+    setPx(bx + 1, peakY);
   }
-}
-
-static void drawCompactTimeRow0() {
-  yPos = 0;
-  char hb[4], mb[4];
-  if (cfg.use24h)
-    snprintf(hb, sizeof(hb), "%02d", h24);
-  else
-    snprintf(hb, sizeof(hb), "%d", h);
-  snprintf(mb, sizeof(mb), "%02d", m);
-
-  int colonW = charWidth(':', digits5x8rn);
-  int totalW = stringWidth(hb, digits5x8rn) + 1 + colonW + 1 +
-               stringWidth(mb, digits5x8rn);
-  xPos = (LINE_WIDTH - totalW) / 2;
-  if (xPos < 0)
-    xPos = 0;
-  printString(hb, digits5x8rn);
-  if (dots)
-    printCharX(':', digits5x8rn, xPos);
-  xPos += colonW + 1;
-  printString(mb, digits5x8rn);
 }
 
 void drawEcgFace() {
@@ -2624,25 +2692,40 @@ void drawEcgFace() {
     return;
   }
   clr();
-  drawCompactTimeRow0();
+  drawBold5x10TimeRow0();
 
-  // ECG heartbeat pulse scrolling across row 1 (y = 9..15, baseline = 13)
-  static const int8_t ecgWave[16] = {0, 0, -1, 0, 1, -4, 2, -1,
-                                     0, -1, 0, 0, 0,  0, 0,  0};
-  int offset = (int)(ambientFrame & 0x0F);
-  int prevY = 13;
+  // Hospital-monitor ECG sweep across y = 11..15 (baseline = 14) with erase gap
+  static const int8_t ecgWave[16] = {0,  0, -1, 0, 1, -3, 1, 0,
+                                     -1, 0, 0,  0, 0, 0,  0, 0};
+  int headX = (int)(ambientFrame % LINE_WIDTH);
+  int prevY = 14;
   for (int x = 0; x < LINE_WIDTH; ++x) {
-    int y = 13 + ecgWave[(x + offset) & 0x0F];
-    if (y < 9)
-      y = 9;
+    // 3px dark sweep gap right ahead of moving phosphor head
+    int ahead = (x - headX + LINE_WIDTH) % LINE_WIDTH;
+    int y = 14 + ecgWave[x & 0x0F];
+    if (y < 11)
+      y = 11;
     if (y > 15)
       y = 15;
-    if (x == 0)
+    if (ahead >= 1 && ahead <= 3) {
+      prevY = y;
+      continue;
+    }
+    if (x == 0 || ahead == 4)
       setPx(x, y);
     else
       drawLinePx(x - 1, prevY, x, y);
     prevY = y;
   }
+  // Extra-bright double-pixel sweep cursor
+  int hy = 14 + ecgWave[headX & 0x0F];
+  if (hy < 11)
+    hy = 11;
+  if (hy > 15)
+    hy = 15;
+  setPx(headX, hy);
+  if (hy > 11)
+    setPx(headX, hy - 1);
 }
 
 void drawPacmanFace() {
@@ -2651,24 +2734,34 @@ void drawPacmanFace() {
     return;
   }
   clr();
-  drawCompactTimeRow0();
+  drawBold5x10TimeRow0();
 
-  // Pac-Man moves across row 1 (y = 9..15) every minute eating dots
-  int pacX = (int)((ambientFrame) % (LINE_WIDTH + 8)) - 4;
-  // Remaining dots ahead of Pac-Man
+  // 5x5 Pac-Man + chasing 5x5 Ghost eating pellets across y = 11..15
+  int pacX = (int)(ambientFrame % (LINE_WIDTH + 16)) - 6;
+  int ghostX = pacX - 8;
+
+  // Power pellets ahead of Pac-Man
   for (int x = 2; x < LINE_WIDTH; x += 4) {
-    if (x > pacX + 2)
-      setPx(x, 12);
+    if (x > pacX + 3)
+      setPx(x, 13);
   }
-  // 5x5 Pac-Man with chomping mouth
+  // 5x5 chomping Pac-Man
   static const uint8_t openM[5] = {0x0E, 0x1F, 0x1B, 0x11, 0x00};
   static const uint8_t shutM[5] = {0x0E, 0x1F, 0x1F, 0x1F, 0x0E};
   const uint8_t *spr = (ambientFrame & 1) ? openM : shutM;
   for (int i = 0; i < 5; ++i) {
     int cx = pacX + i;
-    if (cx >= 0 && cx < LINE_WIDTH) {
-      scr[LINE_WIDTH + cx] |= (uint8_t)(spr[i] << 2); // rows 10..14
-    }
+    if (cx >= 0 && cx < LINE_WIDTH)
+      scr[LINE_WIDTH + cx] |= (uint8_t)(spr[i] << 3); // rows 11..15
+  }
+  // 5x5 Ghost with animated wavy feet chasing behind
+  static const uint8_t ghostA[5] = {0x1E, 0x0D, 0x1F, 0x0D, 0x1E};
+  static const uint8_t ghostB[5] = {0x0E, 0x1D, 0x0F, 0x1D, 0x0E};
+  const uint8_t *gs = (ambientFrame & 1) ? ghostA : ghostB;
+  for (int i = 0; i < 5; ++i) {
+    int cx = ghostX + i;
+    if (cx >= 0 && cx < LINE_WIDTH)
+      scr[LINE_WIDTH + cx] |= (uint8_t)(gs[i] << 3); // rows 11..15
   }
 }
 
@@ -2679,7 +2772,7 @@ void drawHourglassFace() {
   }
   clr();
 
-  // 11px-wide hourglass outline on left (x = 1..11, y = 0..15)
+  // Crisp 11px-wide hourglass outline on left (x = 1..11, y = 0..15)
   for (int x = 1; x <= 11; ++x) {
     setPx(x, 0);
     setPx(x, 15);
@@ -2705,25 +2798,20 @@ void drawHourglassFace() {
     for (int dx = -half; dx <= half; ++dx)
       setPx(6 + dx, y);
   }
-  // Falling grain in center neck
-  if (dots)
-    setPx(6, 8 + (ambientFrame & 1));
+  // Animated falling sand grain stream in neck
+  setPx(6, 8 + (ambientFrame & 1));
+  if (dots && fillRows < 4)
+    setPx(6, 10 + (ambientFrame & 1));
 
-  // Stacked digital HH / MM on right side (x = 15..31)
+  // Bold stacked HH (rows 0..6) and MM (rows 9..15) using digits6x7 on right
   char hb[4], mb[4];
   if (cfg.use24h)
     snprintf(hb, sizeof(hb), "%02d", h24);
   else
     snprintf(hb, sizeof(hb), "%02d", h);
   snprintf(mb, sizeof(mb), "%02d", m);
-  int rightStart = 15;
-  int rightW = LINE_WIDTH - rightStart;
-  yPos = 0;
-  xPos = rightStart + (rightW - stringWidth(hb, font3x7)) / 2;
-  printString(hb, font3x7);
-  yPos = 1;
-  xPos = rightStart + (rightW - stringWidth(mb, font3x7)) / 2;
-  printString(mb, font3x7);
+  overlayTextShifted(hb, digits6x7, 17, 0);
+  overlayTextShifted(mb, digits6x7, 17, 9);
 }
 
 void drawPongFace() {
@@ -2733,38 +2821,37 @@ void drawPongFace() {
   }
   clr();
 
-  // Center dashed net
+  // Dashed full-height center net
   for (int y = 0; y < 16; y += 2)
     setPx(15, y);
 
-  // Score = real HH (left) and MM (right) in font3x7
+  // BIG bold 5x10 scores: HH on left (x = 2..12) and MM on right (x = 18..28)
   char hb[4], mb[4];
   if (cfg.use24h)
     snprintf(hb, sizeof(hb), "%02d", h24);
   else
     snprintf(hb, sizeof(hb), "%02d", h);
   snprintf(mb, sizeof(mb), "%02d", m);
-  yPos = 0;
-  xPos = 5;
-  printString(hb, font3x7);
-  xPos = 19;
-  printString(mb, font3x7);
+  overlayTextShifted(hb, digits5x10, 2, 3);
+  overlayTextShifted(mb, digits5x10, 18, 3);
 
-  // Smooth bouncing ball between paddles (x = 2..29, y = 8..15)
-  int spanX = 27;
-  int bx = (ambientFrame) % (spanX * 2);
+  // Full-court bouncing ball (x = 1..30, y = 0..15)
+  int spanX = 29;
+  int bx = (int)(ambientFrame % (spanX * 2));
   if (bx > spanX)
     bx = spanX * 2 - bx;
-  bx += 2;
-  int by = (ambientFrame + 3) % 14;
-  if (by > 7)
-    by = 14 - by;
-  by += 8;
-  setPx(bx, by);
+  bx += 1;
+  int spanY = 15;
+  int by = (int)((ambientFrame + 5) % (spanY * 2));
+  if (by > spanY)
+    by = spanY * 2 - by;
 
-  // Auto-tracking paddles at left (x=0) & right (x=31)
-  int ly = constrain(by - 1, 8, 12);
-  int ry = constrain((bx > 16 ? by - 1 : 10), 8, 12);
+  // XOR ball so it stays unmistakable crossing dark space OR bright digits
+  togPx(bx, by);
+
+  // Auto-tracking 4px paddles at x = 0 & x = 31 spanning full 16px court
+  int ly = constrain((bx < 16 ? by - 1 : 6), 0, 12);
+  int ry = constrain((bx >= 16 ? by - 1 : 6), 0, 12);
   for (int i = 0; i < 4; ++i) {
     setPx(0, ly + i);
     setPx(LINE_WIDTH - 1, ry + i);
@@ -2777,75 +2864,47 @@ void drawWaveFace() {
     return;
   }
   clr();
-  drawCompactTimeRow0();
+  drawBold5x10TimeRow0();
 
-  // Rolling sine ocean wave on row 1 (faster when windy)
-  float speed = (!isnan(weatherWind) && weatherWind > 5.0f) ? 0.85f : 0.45f;
+  // Rolling sine ocean wave across y = 11..15 with sparkling foam crests
+  float speed = (!isnan(weatherWind) && weatherWind > 5.0f) ? 0.9f : 0.48f;
   float phase = (float)ambientFrame * speed;
   for (int x = 0; x < LINE_WIDTH; ++x) {
-    int y = 12 + (int)roundf(sinf((float)x * 0.45f + phase) * 2.0f);
-    if (y < 9)
-      y = 9;
-    for (int fy = y; fy < 16; ++fy)
-      setPx(x, fy);
+    int y = 13 + (int)roundf(sinf((float)x * 0.42f + phase) * 1.6f);
+    if (y < 11)
+      y = 11;
+    if (y > 15)
+      y = 15;
+    for (int fy = y; fy < 16; ++fy) {
+      // Subtle shimmer holes in deep water so wave motion pops
+      if (fy == y || ((x + fy + ambientFrame) & 3) != 0)
+        setPx(x, fy);
+    }
   }
 }
 
 void drawStarfieldFace() {
   clr();
-  // Radiating warp starfield streaks from center (16, 8)
-  for (int i = 0; i < 12; ++i) {
-    float ang = (float)i * (2.0f * PI / 12.0f);
+  // 16-ray 3D warp starfield radiating from center (16, 8) with outer streaks
+  for (int i = 0; i < 16; ++i) {
+    float ang = (float)i * (2.0f * PI / 16.0f);
     float dist = (float)((ambientFrame * 2 + i * 3) % 18);
     int sx = 16 + (int)roundf(cosf(ang) * dist);
     int sy = 8 + (int)roundf(sinf(ang) * (dist * 0.55f));
     setPx(sx, sy);
-  }
-
-  // Float centered HH:MM with clean dark halo
-  if (timeSynced) {
-    char tb[8];
-    if (cfg.use24h)
-      snprintf(tb, sizeof(tb), "%02d %02d", h24, m);
-    else
-      snprintf(tb, sizeof(tb), "%d %02d", h, m);
-    int wT = stringWidth(tb, font3x7);
-    int sx = (LINE_WIDTH - wT) / 2;
-    if (sx < 1)
-      sx = 1;
-    for (int x = sx - 2; x <= sx + wT + 1; ++x) {
-      if (x >= 0 && x < LINE_WIDTH) {
-        scr[x] &= ~0xF8;
-        scr[LINE_WIDTH + x] &= ~0x0F;
-      }
-    }
-    byte saved[LINE_WIDTH];
-    memcpy(saved, scr, LINE_WIDTH);
-    memset(scr, 0, LINE_WIDTH);
-    yPos = 0;
-    xPos = sx;
-    printString(tb, font3x7);
-    byte tmp[LINE_WIDTH];
-    memcpy(tmp, scr, LINE_WIDTH);
-    memcpy(scr, saved, LINE_WIDTH);
-    for (int x = 0; x < LINE_WIDTH; ++x) {
-      scr[x] |= (uint8_t)(tmp[x] << 4);
-      scr[LINE_WIDTH + x] |= (uint8_t)(tmp[x] >> 4);
-    }
-    if (dots) {
-      int cx = sx + stringWidth(cfg.use24h ? "00" : (h > 9 ? "00" : "0"), font3x7) + 1;
-      if (cx >= 0 && cx < LINE_WIDTH) {
-        scr[cx] |= 0x40;
-        scr[LINE_WIDTH + cx] |= 0x02;
-      }
+    if (dist > 9.0f) {
+      int sx2 = 16 + (int)roundf(cosf(ang) * (dist - 1.5f));
+      int sy2 = 8 + (int)roundf(sinf(ang) * ((dist - 1.5f) * 0.55f));
+      setPx(sx2, sy2);
     }
   }
+  // Full-height 16px bold HH:MM floating with crisp 1px halo cutout
+  overlayBigTime16Cutout();
 }
 
 void drawBrightnessFace() {
   clr();
-  uint8_t shownBright =
-      inBrightnessAdjust ? currentBrightness : cfg.brightness;
+  uint8_t shownBright = inBrightnessAdjust ? currentBrightness : cfg.brightness;
 
   char label[12];
   snprintf(label, sizeof(label), "BRI %d", shownBright);
@@ -2855,13 +2914,15 @@ void drawBrightnessFace() {
     xPos = 0;
   printString(label, font3x7);
 
-  int barWidth = constrain(map(shownBright, 0, 15, 0, LINE_WIDTH), 0, LINE_WIDTH);
+  int barWidth =
+      constrain(map(shownBright, 0, 15, 0, LINE_WIDTH), 0, LINE_WIDTH);
   for (int col = 0; col < LINE_WIDTH; ++col) {
     scr[LINE_WIDTH + col] = (col < barWidth) ? 0x3C : 0x00;
   }
 }
 
-// === Font helpers (4-byte header: fwd, fht, offs, last; stride = 1 + fht8 * fwd) ===
+// === Font helpers (4-byte header: fwd, fht, offs, last; stride = 1 + fht8 *
+// fwd) ===
 
 int charWidth(unsigned char c, const uint8_t *font) {
   int fwd = pgm_read_byte(font);
@@ -2959,14 +3020,33 @@ void updateTime() {
   h = displayHour;
 }
 
+static void urlEncodeParam(char *dst, size_t dstSize, const char *src) {
+  static const char hex[] = "0123456789ABCDEF";
+  size_t j = 0;
+  for (size_t i = 0; src[i] != '\0' && j + 1 < dstSize; ++i) {
+    unsigned char c = (unsigned char)src[i];
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+        (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' ||
+        c == '~' || c == ',') {
+      dst[j++] = (char)c;
+    } else if (j + 4 <= dstSize) {
+      dst[j++] = '%';
+      dst[j++] = hex[(c >> 4) & 0x0F];
+      dst[j++] = hex[c & 0x0F];
+    } else {
+      break;
+    }
+  }
+  dst[j] = '\0';
+}
+
 void updateWeather() {
   if (apModeActive || WiFi.status() != WL_CONNECTED || cfg.owmApiKey[0] == '\0')
     return;
 
   unsigned long now = millis();
   if (weatherAttempted) {
-    unsigned long waitMs =
-        lastWeatherOk ? WEATHER_UPDATE_MS : WEATHER_RETRY_MS;
+    unsigned long waitMs = lastWeatherOk ? WEATHER_UPDATE_MS : WEATHER_RETRY_MS;
     if ((now - lastWeatherAttemptMillis) < waitMs)
       return;
   }
@@ -2981,10 +3061,13 @@ void updateWeather() {
   http.setReuse(false);
   http.useHTTP10(true);
 
-  char url[220];
+  char encCity[96];
+  urlEncodeParam(encCity, sizeof(encCity), cfg.owmCity);
+  char url[256];
   snprintf_P(url, sizeof(url),
-             PSTR("http://api.openweathermap.org/data/2.5/weather?q=%s&units=%s&appid=%s"),
-             cfg.owmCity, cfg.owmUnits, cfg.owmApiKey);
+             PSTR("http://api.openweathermap.org/data/2.5/"
+                  "weather?q=%s&units=%s&appid=%s"),
+             encCity, cfg.owmUnits, cfg.owmApiKey);
 
   if (!http.begin(client, url)) {
     DPRINT(Serial.println(F("Weather: http.begin failed"));)
@@ -3009,7 +3092,7 @@ void updateWeather() {
     StaticJsonDocument<384> doc;
     DeserializationError err = deserializeJson(
         doc, http.getStream(), DeserializationOption::Filter(filter));
-    if (!err) {
+    if (!err && !doc.overflowed()) {
       JsonVariant tempVar = doc["main"]["temp"];
       if (!tempVar.isNull()) {
         weatherTemp = tempVar.as<float>();
@@ -3059,10 +3142,13 @@ void updateForecast() {
   http.setReuse(false);
   http.useHTTP10(true);
 
-  char url[230];
+  char encCity[96];
+  urlEncodeParam(encCity, sizeof(encCity), cfg.owmCity);
+  char url[264];
   snprintf_P(url, sizeof(url),
-             PSTR("http://api.openweathermap.org/data/2.5/forecast?q=%s&units=%s&cnt=4&appid=%s"),
-             cfg.owmCity, cfg.owmUnits, cfg.owmApiKey);
+             PSTR("http://api.openweathermap.org/data/2.5/"
+                  "forecast?q=%s&units=%s&cnt=4&appid=%s"),
+             encCity, cfg.owmUnits, cfg.owmApiKey);
 
   if (!http.begin(client, url))
     return;
@@ -3079,8 +3165,9 @@ void updateForecast() {
     }
 
     StaticJsonDocument<512> doc;
-    if (!deserializeJson(doc, http.getStream(),
-                         DeserializationOption::Filter(filter))) {
+    DeserializationError err = deserializeJson(
+        doc, http.getStream(), DeserializationOption::Filter(filter));
+    if (!err && !doc.overflowed()) {
       JsonArray arr = doc["list"].as<JsonArray>();
       float lo = 999.0f, hi = -999.0f;
       bool rain = false;
@@ -3110,7 +3197,11 @@ void updateForecast() {
         weatherVersion++;
         logEventF("Forecast: H%.0f L%.0f%s", hi, lo, rain ? " RAIN" : "");
       }
+    } else {
+      logEventF("Forecast JSON err: %s", err.c_str());
     }
+  } else {
+    logEventF("Forecast HTTP err: %d", httpCode);
   }
   http.end();
 }
