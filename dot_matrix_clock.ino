@@ -1321,12 +1321,12 @@ void loop() {
       stepMarquee();
     } else if (!stepTransition() && shouldRedraw()) {
       faces[cfg.mode]();
-      // Subtle persistent corner dot for unread urgent alert
-      if (unreadAlert && ((curTime / 500UL) & 1))
-        scr[SCR_BYTES - 1] |= 0x80;
       if (cfg.pixelShift && cfg.mode != 4 && cfg.mode != 6 && cfg.mode < 9 &&
           pixelShiftOffset != 0)
         applySafePixelShift();
+      // Subtle persistent corner dot for unread urgent alert (stays pinned)
+      if (unreadAlert && ((curTime / 500UL) & 1))
+        scr[SCR_BYTES - 1] |= 0x80;
       refreshIfChanged();
     }
   }
@@ -1628,9 +1628,21 @@ void stepChime() {
 void applySafePixelShift() {
   if (pixelShiftOffset == 0)
     return;
+  // Measure actual horizontal margins so shifting never pushes time off-center
+  int leftM = 0;
+  while (leftM < LINE_WIDTH && scr[leftM] == 0 &&
+         scr[LINE_WIDTH + leftM] == 0)
+    leftM++;
+  if (leftM >= LINE_WIDTH)
+    return; // blank screen
+  int rightM = 0;
+  while (rightM < LINE_WIDTH && scr[LINE_WIDTH - 1 - rightM] == 0 &&
+         scr[SCR_BYTES - 1 - rightM] == 0)
+    rightM++;
+
   if (pixelShiftOffset > 0) {
-    // Only shift right if rightmost column is empty on both pages
-    if (scr[LINE_WIDTH - 1] != 0 || scr[SCR_BYTES - 1] != 0)
+    // Only shift right when it keeps |left - right| <= 1 (e.g. 3/4 -> 4/3)
+    if (rightM < 1 || leftM >= rightM)
       return;
     for (int page = 0; page < NUM_PAGES; ++page) {
       int base = page * LINE_WIDTH;
@@ -1638,8 +1650,8 @@ void applySafePixelShift() {
       scr[base] = 0;
     }
   } else {
-    // Only shift left if leftmost column is empty on both pages
-    if (scr[0] != 0 || scr[LINE_WIDTH] != 0)
+    // Only shift left when it keeps |left - right| <= 1 (never 3/4 -> 2/5)
+    if (leftM < 1 || rightM >= leftM)
       return;
     for (int page = 0; page < NUM_PAGES; ++page) {
       int base = page * LINE_WIDTH;
