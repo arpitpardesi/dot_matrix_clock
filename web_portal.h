@@ -36,8 +36,13 @@ extern unsigned long stopwatchElapsedMs;
 extern unsigned long timerTargetMs;
 extern unsigned long stopwatchStartMs;
 extern uint16_t perfLoopHz;
+extern uint32_t minFreeHeap;
+extern uint16_t wifiDropCount;
+extern bool pixelArtActive;
 extern char bootResetReason[32];
 extern bool inDeepSleepWindow();
+extern void showPixelArt(const uint8_t *buf, uint16_t holdSec);
+extern void clearPixelArt();
 
 extern void applyConfigChanges(bool wifiChanged, bool ntpChanged,
                                bool weatherChanged, bool mqttChanged,
@@ -426,7 +431,7 @@ static void handleApiTimer() {
 }
 
 static void handleApiState() {
-  StaticJsonDocument<1536> doc;
+  StaticJsonDocument<2048> doc;
   doc["mode"] = cfg.mode;
   doc["brightness"] = cfg.brightness;
   doc["sleep"] = (bool)cfg.sleepMode;
@@ -452,6 +457,9 @@ static void handleApiState() {
                            : WiFi.localIP().toString();
   doc["uptime"] = millis() / 1000UL;
   doc["freeHeap"] = ESP.getFreeHeap();
+  doc["minFreeHeap"] = minFreeHeap;
+  doc["wifiDropCount"] = wifiDropCount;
+  doc["pixelArtActive"] = pixelArtActive;
   doc["heapFrag"] = ESP.getHeapFragmentation();
   doc["maxFreeBlock"] = ESP.getMaxFreeBlockSize();
   doc["cpuMhz"] = ESP.getCpuFreqMHz();
@@ -536,9 +544,21 @@ static void handleApiState() {
   doc["mqttPort"] = cfg.mqttPort;
   doc["mqttUser"] = cfg.mqttUser;
   doc["mqttPrefix"] = cfg.mqttPrefix;
+  doc["cycleEnabled"] = (bool)cfg.cycleEnabled;
+  doc["cycleSec"] = cfg.cycleSec;
+  doc["cycleMask"] = cfg.cycleMask;
+  JsonArray alArr = doc.createNestedArray("alarms");
+  for (int i = 0; i < NUM_ALARMS; ++i) {
+    JsonObject a = alArr.createNestedObject();
+    a["en"] = (bool)cfg.alarms[i].enabled;
+    a["h"] = cfg.alarms[i].hour;
+    a["m"] = cfg.alarms[i].minute;
+    a["d"] = cfg.alarms[i].daysMask;
+    a["lbl"] = cfg.alarms[i].label;
+  }
 
   String out;
-  out.reserve(1280);
+  out.reserve(1600);
   serializeJson(doc, out);
   webServer.sendHeader("Cache-Control", "no-store");
   webServer.send(200, "application/json", out);
@@ -573,7 +593,7 @@ static void handleApiExport() {
   if (!requireWebAuth())
     return;
   bool includeSecrets = (webServer.arg("includeSecrets") == "1");
-  StaticJsonDocument<1280> doc;
+  StaticJsonDocument<1536> doc;
   doc["version"] = CFG_VERSION;
   doc["wifiSsid"] = cfg.wifiSsid;
   doc["owmCity"] = cfg.owmCity;
@@ -617,6 +637,9 @@ static void handleApiExport() {
   doc["mqttPort"] = cfg.mqttPort;
   doc["mqttUser"] = cfg.mqttUser;
   doc["mqttPrefix"] = cfg.mqttPrefix;
+  doc["cycleEnabled"] = (bool)cfg.cycleEnabled;
+  doc["cycleSec"] = cfg.cycleSec;
+  doc["cycleMask"] = cfg.cycleMask;
   if (includeSecrets) {
     doc["wifiPass"] = cfg.wifiPass;
     doc["owmApiKey"] = cfg.owmApiKey;
@@ -633,7 +656,7 @@ static void handleApiExport() {
 static void handleApiImport() {
   if (!requireWebAuth())
     return;
-  StaticJsonDocument<1280> doc;
+  StaticJsonDocument<1536> doc;
   if (deserializeJson(doc, webServer.arg("plain")) || doc.overflowed()) {
     webServer.send(400, "application/json", "{\"ok\":false}");
     return;
@@ -773,6 +796,12 @@ static void handleApiImport() {
     copyStr(cfg.mqttPrefix, sizeof(cfg.mqttPrefix), doc["mqttPrefix"]);
     mqttChanged = true;
   }
+  if (!doc["cycleEnabled"].isNull())
+    cfg.cycleEnabled = doc["cycleEnabled"].as<bool>() ? 1 : 0;
+  if (!doc["cycleSec"].isNull())
+    cfg.cycleSec = (uint16_t)constrain(doc["cycleSec"].as<int>(), 5, 600);
+  if (!doc["cycleMask"].isNull())
+    cfg.cycleMask = doc["cycleMask"].as<uint32_t>() & 0x000FFFFFUL;
 
   saveConfigNow(cfg);
   webServer.send(200, "application/json", "{\"ok\":true}");
@@ -857,6 +886,20 @@ static void handleApiControl() {
   }
   if (!doc["pixelShift"].isNull()) {
     cfg.pixelShift = doc["pixelShift"].as<bool>() ? 1 : 0;
+    markConfigDirty();
+  }
+  if (!doc["cycleEnabled"].isNull()) {
+    cfg.cycleEnabled = doc["cycleEnabled"].as<bool>() ? 1 : 0;
+    markConfigDirty();
+  }
+  if (!doc["cycleSec"].isNull()) {
+    cfg.cycleSec = (uint16_t)constrain(doc["cycleSec"].as<int>(), 5, 600);
+    markConfigDirty();
+  }
+  if (!doc["cycleMask"].isNull()) {
+    cfg.cycleMask = doc["cycleMask"].as<uint32_t>() & 0x000FFFFFUL;
+    if (cfg.cycleMask == 0)
+      cfg.cycleMask = 1;
     markConfigDirty();
   }
   notifyStateChanged();
@@ -1139,6 +1182,78 @@ static void handleNotFound() {
   webServer.send(404, "text/plain", "Not found");
 }
 
+static int hexNibble(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+static void handleApiAlarms() {
+  if (!requireWebAuth())
+    return;
+  StaticJsonDocument<512> doc;
+  if (deserializeJson(doc, webServer.arg("plain")) ||
+      !doc["alarms"].is<JsonArray>()) {
+    webServer.send(400, "application/json", "{\"ok\":false}");
+    return;
+  }
+  JsonArray arr = doc["alarms"].as<JsonArray>();
+  int i = 0;
+  for (JsonObject a : arr) {
+    if (i >= NUM_ALARMS)
+      break;
+    cfg.alarms[i].enabled = a["en"].as<bool>() ? 1 : 0;
+    cfg.alarms[i].hour = (uint8_t)constrain(a["h"] | 7, 0, 23);
+    cfg.alarms[i].minute = (uint8_t)constrain(a["m"] | 0, 0, 59);
+    uint8_t dm = (uint8_t)((a["d"] | 0x7F) & 0x7F);
+    cfg.alarms[i].daysMask = dm ? dm : 0x7F;
+    if (a["lbl"].is<const char *>()) {
+      const char *lbl = a["lbl"];
+      copyStr(cfg.alarms[i].label, sizeof(cfg.alarms[i].label),
+              lbl[0] ? lbl : "ALARM");
+    }
+    i++;
+  }
+  markConfigDirty();
+  notifyStateChanged();
+  logEvent("Alarms updated");
+  webServer.send(200, "application/json", "{\"ok\":true}");
+}
+
+static void handleApiPixelArt() {
+  if (!requireWebAuth())
+    return;
+  StaticJsonDocument<320> doc;
+  if (deserializeJson(doc, webServer.arg("plain"))) {
+    webServer.send(400, "application/json", "{\"ok\":false}");
+    return;
+  }
+  if (doc["clear"].as<bool>()) {
+    clearPixelArt();
+    webServer.send(200, "application/json", "{\"ok\":true}");
+    return;
+  }
+  const char *hex = doc["hex"] | "";
+  if (strlen(hex) < SCR_BYTES * 2) {
+    webServer.send(400, "application/json", "{\"ok\":false}");
+    return;
+  }
+  uint8_t buf[SCR_BYTES];
+  for (int i = 0; i < SCR_BYTES; ++i) {
+    int hi = hexNibble(hex[i * 2]);
+    int lo = hexNibble(hex[i * 2 + 1]);
+    if (hi < 0 || lo < 0) {
+      webServer.send(400, "application/json", "{\"ok\":false}");
+      return;
+    }
+    buf[i] = (uint8_t)((hi << 4) | lo);
+  }
+  uint16_t holdSec = (uint16_t)constrain(doc["sec"] | 30, 0, 300);
+  showPixelArt(buf, holdSec);
+  webServer.send(200, "application/json", "{\"ok\":true}");
+}
+
 static void startWebPortal() {
   if (!webStarted) {
     webServer.on("/", HTTP_GET, handleRoot);
@@ -1152,6 +1267,8 @@ static void startWebPortal() {
     webServer.on("/api/control", HTTP_POST, handleApiControl);
     webServer.on("/api/action", HTTP_POST, handleApiAction);
     webServer.on("/api/timer", HTTP_POST, handleApiTimer);
+    webServer.on("/api/alarms", HTTP_POST, handleApiAlarms);
+    webServer.on("/api/pixelart", HTTP_POST, handleApiPixelArt);
     webServer.on("/api/message", HTTP_POST, handleApiMessage);
     webServer.on("/save", HTTP_POST, handleSave);
 #if ENABLE_WEB_UPDATE

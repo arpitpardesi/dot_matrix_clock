@@ -21,7 +21,10 @@ Includes **20 bold clock & utility faces**, **7 transition effects**, a **gzippe
 - **Power & Display Care** — Night auto-dim (schedule or real sunrise/sunset), scheduled Deep Sleep with tap-to-wake, smooth brightness fading, hourly visual chime, and safe burn-in pixel shift
 - **Resilient Networking** — Built-in NTP with POSIX Auto-DST timezones, `WIFI_AP_STA` fallback with 30s background retry after power cuts (so the clock reconnects automatically when your router finishes booting), plus captive setup portal at `192.168.4.1`
 - **Smart Home** — Full **Home Assistant MQTT auto-discovery** and **Alexa Hue v1 emulation** (SSDP + `/description.xml` + `/api`)
-- **Safe Persistence & Maintenance** — Checksummed EEPROM config (`CFG_VERSION = 7`) with deferred wear-leveling writes, JSON export/import backup, ring-buffer live logs (`/logs`), optional HTTP Basic Auth PIN, ArduinoOTA, and web firmware updater (`/update`)
+- **Safe Persistence & Maintenance** — Checksummed EEPROM config (`CFG_VERSION = 8` with lossless v7 → v8 migration) with deferred wear-leveling writes, JSON export/import backup, ring-buffer live logs (`/logs`), optional HTTP Basic Auth PIN, ArduinoOTA, and web firmware updater (`/update`)
+- **Auto-Cycle Playlist** — Rotate automatically through only your selected favorite faces every `5–600s` (auto-pauses while sleeping, animating, or running a timer)
+- **Daily Recurring Alarms (3 Slots)** — Weekday schedules (`Sun–Sat`), custom labels (`WAKE UP`, `MEDS`, etc.), sleep wake-up, and flashing urgent banner alerts
+- **Pixel Art Studio** — Interactive `32×16` red LED drawing canvas right in the Web Portal with presets (`Heart`, `Smile`, `Star`, `Arrow`, `Invert`, `Copy Live`) and live display hold/expiry
 
 ---
 
@@ -97,7 +100,7 @@ Default display constants in `dot_matrix_clock.ino`:
 ### 1. Prerequisites
 - **Arduino IDE** or **arduino-cli**
 - **ESP8266 board package** (`esp8266:esp8266`, tested with `3.1.2`)
-- **ArduinoJson** library (v6.x)
+- **ArduinoJson** library (v6.x / v7.x — compiled with `7.4.3`)
 - `PubSubClient.h` is bundled in the repository.
 
 ### 2. Configure Credentials
@@ -139,6 +142,8 @@ Open `http://dot-matrix-clock.local` (or the clock's IP shown on boot).
 | `/api/action` | `POST` | `dismiss`, `info`, `refresh_weather`, `test_chime`, `welcome`, `toggle_24h`, `restart` |
 | `/api/message` | `POST` | Queue or send priority alert (`text`, `repeats`, `priority`) |
 | `/api/timer` | `POST` | `start`, `pause`, `stop`, `sw_start`, `sw_reset` (`minutes`) |
+| `/api/alarms` | `POST` | Update the 3 daily recurring alarm slots (`alarms[]`) |
+| `/api/pixelart` | `POST` | Push custom `32×16` pixel art (`hex`, `sec`) or `{clear:true}` |
 | `/api/export` / `/api/import` | `GET`/`POST` | JSON backup & restore (`?includeSecrets=1` optional) |
 | `/logs` / `/api/logs` | `GET` | Live event ring-buffer log viewer |
 | `/update` | `GET`/`POST` | Browser-based OTA firmware upload |

@@ -306,6 +306,28 @@
   .ftr-links a{color:var(--mut);text-decoration:none}
   .ftr-links a:hover{color:#fff}
 
+  .day-pills{display:flex;gap:4px;flex-wrap:wrap}
+  .dp{
+    inline-size:30px;block-size:28px;padding:0;font-size:.72rem;font-weight:700;
+    border-radius:7px;background:var(--surf2);border:1px solid var(--b2);color:var(--mut);
+    cursor:pointer;display:inline-flex;align-items:center;justify-content:center;
+  }
+  .dp.on{background:var(--acc-soft);border-color:var(--acc);color:#fff}
+  .al-row{
+    display:grid;grid-template-columns:auto 110px minmax(110px,1fr) auto;
+    gap:10px;align-items:center;padding:12px;
+    background:var(--surf2);border:1px solid var(--b);border-radius:11px;
+  }
+  @media (max-width:700px){.al-row{grid-template-columns:auto 1fr}}
+  .pl-grid{display:flex;flex-wrap:wrap;gap:7px}
+  .pl-chip{
+    inline-size:auto;padding:6px 11px;font-size:.79rem;border-radius:999px;
+    background:var(--surf2);border:1px solid var(--b2);color:var(--mut);cursor:pointer;
+  }
+  .pl-chip.on{background:var(--acc-soft);border-color:var(--acc);color:#fff;font-weight:600}
+  .draw-cv{touch-action:none;cursor:crosshair;user-select:none}
+  .tpl-row{display:flex;flex-wrap:wrap;gap:6px}
+  .tpl-row button{inline-size:auto;padding:5px 10px;font-size:.76rem;border-radius:999px}
   @media (min-width:860px){
     .grid-hero{grid-template-columns:minmax(0,1.55fr) minmax(300px,1fr)}
     .grid-2{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -335,7 +357,8 @@
       <button class="tab" role="tab" data-tab="overview" aria-selected="true" onclick="showTab('overview')">Overview</button>
       <button class="tab" role="tab" data-tab="faces" aria-selected="false" onclick="showTab('faces')">Clock Faces</button>
       <button class="tab" role="tab" data-tab="messages" aria-selected="false" onclick="showTab('messages')">Messages</button>
-      <button class="tab" role="tab" data-tab="timer" aria-selected="false" onclick="showTab('timer')">Timer</button>
+      <button class="tab" role="tab" data-tab="timer" aria-selected="false" onclick="showTab('timer')">Timer &amp; Alarms</button>
+      <button class="tab" role="tab" data-tab="draw" aria-selected="false" onclick="showTab('draw')">Pixel Art</button>
       <button class="tab" role="tab" data-tab="settings" aria-selected="false" onclick="showTab('settings')">Settings</button>
       <button class="tab" role="tab" data-tab="system" aria-selected="false" onclick="showTab('system')">System &amp; Perf</button>
     </div>
@@ -429,6 +452,20 @@
         <button class="face-btn" data-mode="8" onclick="ctl({mode:8})"><strong>Event Count</strong><small>Days until custom event</small></button>
       </div>
     </div>
+    <div class="card">
+      <div class="card-head"><h3>Auto-Cycle Playlist</h3><span class="badge">Favorite Rotation</span></div>
+      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px 18px">
+        <label class="chk"><input type="checkbox" id="cycleEnabled" onchange="ctl({cycleEnabled:this.checked})">Enable Auto-Cycle</label>
+        <div style="display:flex;align-items:center;gap:8px">
+          <label for="cycleSec" style="margin:0;white-space:nowrap">Every (sec)</label>
+          <input id="cycleSec" type="number" min="5" max="600" value="30" style="inline-size:84px" onchange="ctl({cycleSec:Number(this.value)||30})">
+        </div>
+        <button class="sec sm" onclick="setCyclePreset(0x000FFFFF)">All 20</button>
+        <button class="sec sm" onclick="setCyclePreset(0x000F8E0F)">Bold Favs</button>
+        <button class="sec sm" onclick="setCyclePreset(0x00000007)">Classic 3</button>
+      </div>
+      <div class="pl-grid" id="cycleGrid"></div>
+    </div>
   </section>
 
   <!-- MESSAGES -->
@@ -503,6 +540,13 @@
           <label for="scrollTxt">Message Text</label>
           <input id="scrollTxt" maxlength="95" placeholder="Hello or urgent alert!">
         </div>
+        <div class="tpl-row">
+          <button class="sec" onclick="setTpl('BRB 5 MIN')">BRB 5 MIN</button>
+          <button class="sec" onclick="setTpl('IN A MEETING')">IN A MEETING</button>
+          <button class="sec" onclick="setTpl('DINNER READY')">DINNER READY</button>
+          <button class="sec" onclick="setTpl('GOOD MORNING')">GOOD MORNING</button>
+          <button class="sec" onclick="setTpl('TAKE A BREAK')">TAKE A BREAK</button>
+        </div>
         <div class="row" style="align-items:center">
           <select id="msgRep"><option value="1">Repeat 1×</option><option value="2">Repeat 2×</option><option value="3">Repeat 3×</option><option value="5">Repeat 5×</option></select>
           <label class="chk"><input type="checkbox" id="msgPri">Urgent Alert</label>
@@ -547,6 +591,51 @@
           <button class="sec" onclick="tmr('sw_reset')">Stopwatch Reset</button>
         </div>
       </div>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <h3>Daily Recurring Alarms</h3>
+        <button class="sm" onclick="saveAlarms()">Save Alarms</button>
+      </div>
+      <div id="alarmList" style="display:flex;flex-direction:column;gap:10px"></div>
+      <div id="alStatus" class="note"></div>
+    </div>
+  </section>
+
+  <!-- PIXEL ART STUDIO -->
+  <section class="panel" data-panel="draw" role="tabpanel">
+    <div class="panel-head">
+      <div><h2>Pixel Art Studio</h2><p>Click or drag directly on the 32×16 matrix to paint custom art or banners.</p></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="sec sm" id="penBtn" onclick="drawErase=false;updPen()">Draw</button>
+        <button class="sec sm" id="ersBtn" onclick="drawErase=true;updPen()">Erase</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="preview-bezel">
+        <canvas id="artCanvas" class="draw-cv" width="512" height="256"></canvas>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+        <button class="sec sm" onclick="artPreset('heart')">Heart</button>
+        <button class="sec sm" onclick="artPreset('smile')">Smile</button>
+        <button class="sec sm" onclick="artPreset('star')">Star</button>
+        <button class="sec sm" onclick="artPreset('arrow')">Arrow</button>
+        <button class="sec sm" onclick="artPreset('inv')">Invert</button>
+        <button class="sec sm" onclick="artPreset('clear')">Clear</button>
+        <button class="sec sm" onclick="artCopyLive()">Copy Live</button>
+        <div style="margin-inline-start:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <select id="artSec" style="inline-size:auto">
+            <option value="15">Show 15s</option>
+            <option value="30" selected>Show 30s</option>
+            <option value="60">Show 60s</option>
+            <option value="120">Show 2m</option>
+            <option value="0">Hold until tap</option>
+          </select>
+          <button class="sm" onclick="sendArt()">Send to Clock</button>
+          <button class="sec sm" onclick="clearArt()">Dismiss</button>
+        </div>
+      </div>
+      <div id="artStatus" class="note"></div>
     </div>
   </section>
 
@@ -887,6 +976,13 @@ async function loadState(){
     chips.push('Wind: '+state.wind+(state.units==='metric'?' m/s':' mph'));
   }
   if(state.forecastOk) chips.push('Hi/Lo: '+state.fcMax+'/'+state.fcMin+(state.rainSoon?' (Rain)':''));
+  if(state.minFreeHeap!==undefined) chips.push('Min Heap: '+(state.minFreeHeap/1024).toFixed(1)+' KB');
+  if(state.wifiDropCount!==undefined) chips.push('WiFi Drops: '+state.wifiDropCount);
+  if(state.pixelArtActive) chips.push('Pixel Art: Active');
+  const ce=document.getElementById('cycleEnabled'); if(ce) ce.checked=!!state.cycleEnabled;
+  const cs=document.getElementById('cycleSec'); if(cs && document.activeElement!==cs && state.cycleSec!==undefined) cs.value=state.cycleSec;
+  renderCycleGrid();
+  if(!alarmsDirty && Array.isArray(state.alarms)) renderAlarms(state.alarms);
   document.getElementById('sysStat').innerHTML=chips.map(c=>'<span class="chip">'+c+'</span>').join('');
   document.getElementById('ftrMeta').textContent=(state.hostname||'dot-matrix-clock')+'.local • '+netTxt+' • Up '+fmtUp(state.uptime);
 }
@@ -961,6 +1057,132 @@ async function importCfg(file){
   document.getElementById('bakStatus').textContent=r.ok?'Config restored & applied!':'Import failed';
   if(r.ok) loadState();
 }
+
+let alarmsDirty=false, alarmData=[];
+const DAYS=['S','M','T','W','T','F','S'];
+function setTpl(t){document.getElementById('scrollTxt').value=t;document.getElementById('scrollTxt').focus();}
+function renderCycleGrid(){
+  const g=document.getElementById('cycleGrid'); if(!g) return;
+  const mask=Number(state.cycleMask||0);
+  g.innerHTML=FACES.map((n,i)=>'<button type="button" class="pl-chip'+((mask&(1<<i))?' on':'')+'" onclick="toggleCycle('+i+')">'+n+'</button>').join('');
+}
+function toggleCycle(i){
+  let mask=Number(state.cycleMask||0);
+  mask^=(1<<i);
+  if(mask===0) mask=(1<<i);
+  state.cycleMask=mask;
+  renderCycleGrid();
+  ctl({cycleMask:mask});
+}
+function setCyclePreset(m){state.cycleMask=m;renderCycleGrid();ctl({cycleMask:m});}
+
+function renderAlarms(arr){
+  alarmData=arr.map(a=>({en:!!a.en,h:a.h||0,m:a.m||0,d:a.d||0x7F,lbl:a.lbl||'ALARM'}));
+  const el=document.getElementById('alarmList'); if(!el) return;
+  el.innerHTML=alarmData.map((a,i)=>{
+    const tv=String(a.h).padStart(2,'0')+':'+String(a.m).padStart(2,'0');
+    const dp=DAYS.map((ch,d)=>'<button type="button" class="dp'+((a.d&(1<<d))?' on':'')+'" onclick="togAlDay('+i+','+d+')">'+ch+'</button>').join('');
+    return '<div class="al-row">'+
+      '<label class="chk"><input type="checkbox"'+(a.en?' checked':'')+' onchange="alarmData['+i+'].en=this.checked;alarmsDirty=true">#'+(i+1)+'</label>'+
+      '<input type="time" value="'+tv+'" onchange="setAlTime('+i+',this.value)">'+
+      '<input maxlength="11" value="'+a.lbl.replace(/"/g,'&quot;')+'" placeholder="LABEL" onchange="alarmData['+i+'].lbl=this.value.toUpperCase();alarmsDirty=true">'+
+      '<div class="day-pills">'+dp+'</div></div>';
+  }).join('');
+}
+function setAlTime(i,v){const p=(v||'07:00').split(':');alarmData[i].h=Number(p[0])||0;alarmData[i].m=Number(p[1])||0;alarmsDirty=true;}
+function togAlDay(i,d){alarmData[i].d^=(1<<d);if(!alarmData[i].d)alarmData[i].d=(1<<d);alarmsDirty=true;renderAlarms(alarmData);}
+async function saveAlarms(){
+  const r=await fetchT('/api/alarms',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({alarms:alarmData})},4000);
+  document.getElementById('alStatus').textContent=r.ok?'Alarms saved!':'Save failed';
+  if(r.ok){alarmsDirty=false;loadState();}
+}
+
+// Pixel Art Studio (32x16)
+const art=new Uint8Array(64);
+let drawErase=false, artDown=false;
+function updPen(){
+  const p=document.getElementById('penBtn'), e=document.getElementById('ersBtn');
+  if(!p||!e) return;
+  p.style.borderColor=drawErase?'var(--b2)':'var(--acc)';
+  e.style.borderColor=drawErase?'var(--acc)':'var(--b2)';
+}
+function artGet(x,y){return (art[(y>>3)*32+x]&(1<<(y&7)))!==0;}
+function artSet(x,y,on){
+  if(x<0||x>=32||y<0||y>=16) return;
+  const idx=(y>>3)*32+x, m=1<<(y&7);
+  if(on) art[idx]|=m; else art[idx]&=~m;
+}
+function drawArt(){
+  const cv=document.getElementById('artCanvas'); if(!cv) return;
+  const ctx=cv.getContext('2d');
+  ctx.fillStyle='#060303'; ctx.fillRect(0,0,512,256);
+  for(let y=0;y<16;y++){
+    for(let x=0;x<32;x++){
+      const on=artGet(x,y);
+      ctx.shadowColor='#ff2a2a'; ctx.shadowBlur=on?8:0;
+      ctx.beginPath(); ctx.arc(x*16+8,y*16+8,5.6,0,6.283);
+      ctx.fillStyle=on?'#ff3030':'#240c0c'; ctx.fill();
+    }
+  }
+  ctx.shadowBlur=0;
+}
+function artPt(ev){
+  const cv=document.getElementById('artCanvas'), rc=cv.getBoundingClientRect();
+  const x=Math.floor((ev.clientX-rc.left)*32/rc.width);
+  const y=Math.floor((ev.clientY-rc.top)*16/rc.height);
+  artSet(x,y,!drawErase); drawArt();
+}
+function initArt(){
+  const cv=document.getElementById('artCanvas'); if(!cv) return;
+  cv.addEventListener('pointerdown',e=>{artDown=true;cv.setPointerCapture(e.pointerId);artPt(e);});
+  cv.addEventListener('pointermove',e=>{if(artDown)artPt(e);});
+  cv.addEventListener('pointerup',()=>{artDown=false;});
+  cv.addEventListener('pointercancel',()=>{artDown=false;});
+  updPen(); drawArt();
+}
+function artPreset(name){
+  if(name==='clear'){art.fill(0);}
+  else if(name==='inv'){for(let i=0;i<64;i++)art[i]^=0xFF;}
+  else if(name==='heart'){
+    art.fill(0);
+    const rows=['..##.##..','.##.#.##.','#########','#########','.#######.','..#####..','...###...','....#....'];
+    rows.forEach((r,y)=>{for(let x=0;x<r.length;x++)if(r[x]==='#'){artSet(11+x,4+y,true);}});
+  }else if(name==='smile'){
+    art.fill(0);
+    const rows=['..######..','.########.','##.#..#.##','##########','##.####.##','##..##..##','.########.','..######..'];
+    rows.forEach((r,y)=>{for(let x=0;x<r.length;x++)if(r[x]==='#'){artSet(11+x,4+y,true);}});
+  }else if(name==='star'){
+    art.fill(0);
+    const rows=['....#....','...###...','#########','.#######.','..#####..','.###.###.','.#.....#.'];
+    rows.forEach((r,y)=>{for(let x=0;x<r.length;x++)if(r[x]==='#'){artSet(11+x,4+y,true);}});
+  }else if(name==='arrow'){
+    art.fill(0);
+    for(let x=6;x<=24;x++){artSet(x,7,true);artSet(x,8,true);}
+    for(let i=1;i<=5;i++){artSet(24-i,7-i,true);artSet(24-i,8+i,true);}
+  }
+  drawArt();
+}
+async function artCopyLive(){
+  try{
+    const r=await fetchT('/api/framebuffer',null,2500); const d=await r.json();
+    const h=d.hex||'';
+    for(let i=0;i<64;i++) art[i]=parseInt(h.substr(i*2,2),16)||0;
+    drawArt();
+  }catch(e){}
+}
+async function sendArt(){
+  let hex=''; for(let i=0;i<64;i++) hex+=art[i].toString(16).padStart(2,'0');
+  const sec=Number(document.getElementById('artSec').value);
+  const r=await fetchT('/api/pixelart',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({hex:hex,sec:sec})},3500);
+  document.getElementById('artStatus').textContent=r.ok?'Sent to clock!':'Send failed';
+  loadState();
+}
+async function clearArt(){
+  await fetchT('/api/pixelart',{method:'POST',headers:{'Content-Type':'application/json'},body:'{"clear":true}'},3000);
+  document.getElementById('artStatus').textContent='Dismissed';
+  loadState();
+}
+initArt();
 try{const saved=localStorage.getItem('dmc_tab'); if(saved && document.querySelector('[data-panel="'+saved+'"]')) showTab(saved);}catch(e){}
 loadState(); drawPreview(); setInterval(drawPreview,600); setInterval(()=>{if(document.visibilityState==='visible')loadState();},4000);
 </script>

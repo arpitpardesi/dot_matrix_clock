@@ -21,9 +21,18 @@
 #define ENABLE_MDNS 1
 #endif
 
-#define EEPROM_SIZE 640
+#define EEPROM_SIZE 768
 #define CFG_MAGIC 0x434C4B32UL // "CLK2"
-#define CFG_VERSION 7
+#define CFG_VERSION 8
+#define NUM_ALARMS 3
+
+struct AlarmEntry {
+  uint8_t enabled;   // 0 or 1
+  uint8_t hour;      // 0..23
+  uint8_t minute;    // 0..59
+  uint8_t daysMask;  // bit 0=Sun .. bit 6=Sat (0x7F = every day)
+  char label[12];    // short matrix text e.g. "WAKE UP"
+};
 
 struct AppConfig {
   uint32_t magic;
@@ -92,6 +101,68 @@ struct AppConfig {
   char mqttPass[48];
   char mqttPrefix[24];
 
+  // Auto-cycle face playlist
+  uint8_t cycleEnabled;   // 0 or 1
+  uint16_t cycleSec;      // 10..600 seconds per face
+  uint32_t cycleMask;     // bitmask for modes 0..19
+
+  // Daily recurring visual alarms
+  AlarmEntry alarms[NUM_ALARMS];
+
+  uint16_t checksum;
+};
+
+// Exact v7 prefix layout for lossless EEPROM migration (v7 -> v8)
+struct AppConfigV7 {
+  uint32_t magic;
+  uint8_t version;
+  char wifiSsid[33];
+  char wifiPass[65];
+  char owmApiKey[40];
+  char owmCity[40];
+  char owmUnits[10];
+  float utcOffset;
+  char tzString[48];
+  uint8_t mode;
+  uint8_t transitionStyle;
+  uint8_t brightness;
+  uint8_t nightBrightness;
+  uint8_t nightEnabled;
+  uint8_t sunAutoDim;
+  uint8_t nightStartHour;
+  uint8_t nightEndHour;
+  uint8_t deepSleepEnabled;
+  uint8_t deepSleepStartHour;
+  uint8_t deepSleepEndHour;
+  uint8_t deepSleepWakeSec;
+  uint8_t use24h;
+  uint8_t hourlyChime;
+  uint8_t pixelShift;
+  uint8_t sleepMode;
+  uint8_t eventMonth;
+  uint8_t eventDay;
+  char eventLabel[10];
+  uint8_t welcomeEnabled;
+  char welcomeMsg[40];
+  uint8_t welcomeAnim;
+  uint8_t welcomeSize;
+  uint8_t welcomeSpeed;
+  uint8_t welcomeAlign;
+  uint8_t msgAnim;
+  uint8_t msgSize;
+  uint8_t msgSpeed;
+  uint8_t msgAlign;
+  char webPin[16];
+  uint8_t otaEnabled;
+  char otaHostname[24];
+  uint8_t alexaEnabled;
+  char alexaName[24];
+  uint8_t mqttEnabled;
+  char mqttHost[48];
+  uint16_t mqttPort;
+  char mqttUser[32];
+  char mqttPass[48];
+  char mqttPrefix[24];
   uint16_t checksum;
 };
 
@@ -114,6 +185,26 @@ static void copyStr(char *dst, size_t dstSize, const char *src) {
   }
   strncpy(dst, src, dstSize - 1);
   dst[dstSize - 1] = '\0';
+}
+
+static_assert(sizeof(AppConfig) <= EEPROM_SIZE, "AppConfig exceeds EEPROM_SIZE");
+
+static void setAlarmSlot(AlarmEntry &a, uint8_t en, uint8_t h, uint8_t m,
+                         uint8_t days, const char *lbl) {
+  a.enabled = en;
+  a.hour = h;
+  a.minute = m;
+  a.daysMask = days;
+  copyStr(a.label, sizeof(a.label), lbl);
+}
+
+static void setNewFeatureDefaults(AppConfig &c) {
+  c.cycleEnabled = 0;
+  c.cycleSec = 30;
+  c.cycleMask = 0x000F8E0FUL; // curated bold faces + weather
+  setAlarmSlot(c.alarms[0], 0, 7, 0, 0x3E, "WAKE UP");
+  setAlarmSlot(c.alarms[1], 0, 13, 0, 0x7F, "LUNCH");
+  setAlarmSlot(c.alarms[2], 0, 22, 30, 0x7F, "SLEEP");
 }
 
 static void setConfigDefaults(AppConfig &c) {
@@ -171,6 +262,8 @@ static void setConfigDefaults(AppConfig &c) {
   copyStr(c.mqttUser, sizeof(c.mqttUser), "");
   copyStr(c.mqttPass, sizeof(c.mqttPass), "");
   copyStr(c.mqttPrefix, sizeof(c.mqttPrefix), "dotclock");
+
+  setNewFeatureDefaults(c);
 
   c.checksum = computeConfigChecksum(c);
 }
@@ -258,6 +351,24 @@ static void sanitizeConfig(AppConfig &c) {
   }
   if (c.mqttPrefix[0] == '\0')
     copyStr(c.mqttPrefix, sizeof(c.mqttPrefix), "dotclock");
+
+  c.cycleEnabled = c.cycleEnabled ? 1 : 0;
+  if (c.cycleSec < 5 || c.cycleSec > 600)
+    c.cycleSec = 30;
+  c.cycleMask &= 0x000FFFFFUL;
+  if (c.cycleMask == 0)
+    c.cycleMask = 0x00000001UL; // keep at least Big Time
+  for (int i = 0; i < NUM_ALARMS; ++i) {
+    c.alarms[i].enabled = c.alarms[i].enabled ? 1 : 0;
+    c.alarms[i].hour %= 24;
+    c.alarms[i].minute %= 60;
+    c.alarms[i].daysMask &= 0x7F;
+    if (c.alarms[i].daysMask == 0)
+      c.alarms[i].daysMask = 0x7F;
+    c.alarms[i].label[sizeof(c.alarms[i].label) - 1] = '\0';
+    if (c.alarms[i].label[0] == '\0')
+      copyStr(c.alarms[i].label, sizeof(c.alarms[i].label), "ALARM");
+  }
 }
 
 static bool saveConfigNow(AppConfig &c) {
@@ -269,14 +380,35 @@ static bool saveConfigNow(AppConfig &c) {
   return EEPROM.commit();
 }
 
+static uint16_t computeV7Checksum(const AppConfigV7 &c) {
+  const uint8_t *p = reinterpret_cast<const uint8_t *>(&c);
+  size_t len = offsetof(AppConfigV7, checksum);
+  uint16_t sum = 0x5A3C;
+  for (size_t i = 0; i < len; ++i)
+    sum = (uint16_t)((sum * 33) ^ p[i]);
+  return sum;
+}
+
 static void loadConfig(AppConfig &c) {
   EEPROM.begin(EEPROM_SIZE);
   EEPROM.get(0, c);
-  if (c.magic != CFG_MAGIC || c.version != CFG_VERSION ||
-      c.checksum != computeConfigChecksum(c)) {
-    setConfigDefaults(c);
-    saveConfigNow(c);
-  } else {
+  if (c.magic == CFG_MAGIC && c.version == CFG_VERSION &&
+      c.checksum == computeConfigChecksum(c)) {
     sanitizeConfig(c);
+    return;
   }
+  // Attempt lossless migration from v7 (keeps WiFi, API key, MQTT, Alexa, etc.)
+  AppConfigV7 old;
+  EEPROM.get(0, old);
+  if (old.magic == CFG_MAGIC && old.version == 7 &&
+      old.checksum == computeV7Checksum(old)) {
+    memset(&c, 0, sizeof(c));
+    memcpy(&c, &old, offsetof(AppConfigV7, checksum));
+    c.version = CFG_VERSION;
+    setNewFeatureDefaults(c);
+    saveConfigNow(c);
+    return;
+  }
+  setConfigDefaults(c);
+  saveConfigNow(c);
 }

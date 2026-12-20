@@ -100,9 +100,18 @@ uint8_t fadeCurrent = 8;
 uint8_t ambientFrame = 0;
 unsigned long lastAmbientStepMs = 0;
 uint16_t perfLoopHz = 0;
+uint32_t minFreeHeap = 0xFFFFFFFFUL;
+uint16_t wifiDropCount = 0;
 char bootResetReason[32] = "Unknown";
 static uint16_t perfLoopAccum = 0;
 static unsigned long perfLoopWindowMs = 0;
+
+// Auto-cycle playlist, recurring alarms & live pixel art
+static unsigned long lastCycleMs = 0;
+static int lastAlarmFiredKey = -1;
+static uint8_t pixelArtBuf[SCR_BYTES];
+bool pixelArtActive = false;
+static unsigned long pixelArtUntilMs = 0;
 bool weatherAttempted = false;
 bool weatherAvailable = false;
 bool lastWeatherOk = false;
@@ -355,7 +364,9 @@ void switchMode(int newMode) {
   if (oldMode != cfg.mode) {
     marqueeActive = false;
     marqueePriority = 0;
+    pixelArtActive = false;
     lastSentBrightness = 255;
+    lastCycleMs = millis();
     if (cfg.sleepMode)
       setSleepMode(false);
     startSlideTransition(faces[oldMode], faces[cfg.mode]);
@@ -746,6 +757,7 @@ void playWelcomeMessage() {
 void dismissMessagesAndAlerts() {
   marqueeActive = false;
   marqueePriority = 0;
+  pixelArtActive = false;
   unreadAlert = false;
   msgQHead = 0;
   msgQTail = 0;
@@ -753,6 +765,39 @@ void dismissMessagesAndAlerts() {
   lastSentBrightness = 255;
   prevScrValid = false;
   logEvent("Alerts dismissed");
+}
+
+void showPixelArt(const uint8_t *buf, uint16_t holdSec) {
+  if (!buf)
+    return;
+  memcpy(pixelArtBuf, buf, SCR_BYTES);
+  pixelArtActive = true;
+  pixelArtUntilMs = (holdSec > 0) ? (millis() + (unsigned long)holdSec * 1000UL) : 0;
+  marqueeActive = false;
+  marqueePriority = 0;
+  if (cfg.sleepMode)
+    setSleepMode(false);
+  prevScrValid = false;
+  logEventF("Pixel art (%us)", holdSec);
+}
+
+void clearPixelArt() {
+  if (pixelArtActive) {
+    pixelArtActive = false;
+    prevScrValid = false;
+  }
+}
+
+static int nextCycleMode(int current) {
+  uint32_t mask = cfg.cycleMask & 0x000FFFFFUL;
+  if (mask == 0)
+    return current;
+  for (int step = 1; step <= NUM_FACES; ++step) {
+    int cand = (current + step) % NUM_FACES;
+    if (mask & (1UL << cand))
+      return cand;
+  }
+  return current;
 }
 
 void triggerWeatherRefresh() {
@@ -971,6 +1016,7 @@ void handleWifiRecovery() {
     logEventF("WiFi reconnected: %s", WiFi.localIP().toString().c_str());
   } else if (!connectedNow && wasWifiConnected) {
     wasWifiConnected = false;
+    wifiDropCount++;
     lastWifiRetryMs = curTime;
     prevScrValid = false;
     logEvent("WiFi dropped (auto-reconnecting)");
@@ -1033,6 +1079,8 @@ void setup() {
   pinMode(TOUCH_PIN, INPUT);
   copyStr(bootResetReason, sizeof(bootResetReason),
           ESP.getResetReason().c_str());
+  minFreeHeap = ESP.getFreeHeap();
+  lastCycleMs = millis();
   logEvent("Boot: Dot Matrix Clock");
 
   connectWifiOrStartAp();
@@ -1114,6 +1162,9 @@ void loop() {
     perfLoopHz = perfLoopAccum;
     perfLoopAccum = 0;
     perfLoopWindowMs = curTime;
+    uint32_t fh = ESP.getFreeHeap();
+    if (fh < minFreeHeap)
+      minFreeHeap = fh;
   }
 
   // Web portal, captive DNS, Alexa SSDP responder, and WiFi auto-recovery
@@ -1172,6 +1223,11 @@ void loop() {
               curTime + (unsigned long)cfg.deepSleepWakeSec * 1000UL;
         }
         logEvent("Touch wake");
+      } else if (pixelArtActive) {
+        touchWokeFromSleep = true;
+        pendingTaps = 0;
+        clearPixelArt();
+        logEvent("Pixel art dismissed by touch");
       } else if (marqueeActive && marqueePriority > 0) {
         touchWokeFromSleep = true;
         pendingTaps = 0;
@@ -1305,6 +1361,37 @@ void loop() {
     prevScrValid = false; // trigger safe redraw
   }
 
+  // Daily recurring visual alarms (checked once per minute)
+  if (timeSynced && s == 0) {
+    int minuteKey = (day * 1440) + (h24 * 60) + m;
+    if (minuteKey != lastAlarmFiredKey) {
+      for (int i = 0; i < NUM_ALARMS; ++i) {
+        const AlarmEntry &al = cfg.alarms[i];
+        if (!al.enabled || al.hour != h24 || al.minute != m)
+          continue;
+        if ((al.daysMask & (1U << (dayOfWeek % 7))) == 0)
+          continue;
+        lastAlarmFiredKey = minuteKey;
+        pixelArtActive = false;
+        if (cfg.sleepMode)
+          setSleepMode(false);
+        if (inDeepSleepWindow()) {
+          deepSleepTempWake = true;
+          deepSleepWakeUntilMs = curTime + 90000UL;
+        }
+        enqueueMessage(al.label, 4, 1);
+        logEventF("Alarm %d: %s", i + 1, al.label);
+        break;
+      }
+    }
+  }
+
+  // Pixel art auto-expiry
+  if (pixelArtActive && pixelArtUntilMs != 0 &&
+      (long)(curTime - pixelArtUntilMs) >= 0) {
+    clearPixelArt();
+  }
+
   // Defer blocking network calls while user is interacting or animating
   bool busyUi = touchWasDown || inBrightnessAdjust || pendingTaps > 0 ||
                 transitionActive || marqueeActive || chimeActive ||
@@ -1315,10 +1402,24 @@ void loop() {
   }
   handleMqttLoop(!busyUi);
 
+  // Auto-cycle favorite faces when idle & awake
+  if (cfg.cycleEnabled && !displayOff && !busyUi && !pixelArtActive &&
+      cfg.mode != 4 && timerState != 1 && timerState != 4) {
+    if ((curTime - lastCycleMs) >= (unsigned long)cfg.cycleSec * 1000UL) {
+      lastCycleMs = curTime;
+      int nxt = nextCycleMode(cfg.mode);
+      if (nxt != cfg.mode)
+        switchMode(nxt);
+    }
+  }
+
   // Display pipeline (skipped when sleeping)
   if (!displayOff) {
     if (marqueeActive) {
       stepMarquee();
+    } else if (pixelArtActive) {
+      memcpy(scr, pixelArtBuf, SCR_BYTES);
+      refreshIfChanged();
     } else if (!stepTransition() && shouldRedraw()) {
       faces[cfg.mode]();
       if (cfg.pixelShift && cfg.mode != 4 && cfg.mode != 6 && cfg.mode < 9 &&
